@@ -1,0 +1,582 @@
+{
+  "entities": {
+    "Product": {
+      "title": "Product",
+      "description": "A fashion or accessory item sold by House of Omotuns.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Display name of the product."
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "Home & Kitchen Utensils & Appliances",
+            "Baby & Kiddies",
+            "Beauty & Wellness",
+            "Home Comfort & Power",
+            "Fashion & Accessories",
+            "Flash Deals",
+            "New Arrivals"
+          ],
+          "description": "One of the 7 unified storefront categories."
+        },
+        "price": {
+          "type": "number",
+          "description": "Current selling price in NGN."
+        },
+        "oldPrice": {
+          "type": "number",
+          "description": "Original price before discount in NGN."
+        },
+        "stock": {
+          "type": "number",
+          "description": "Available inventory count."
+        },
+        "sizes": {
+          "type": "array",
+          "description": "Available sizes (max 12)."
+        },
+        "colors": {
+          "type": "array",
+          "description": "Available colors (max 30)."
+        },
+        "colorVariants": {
+          "type": "array",
+          "description": "Optional per-color variant objects with stock, hex swatch, price override, image, and optional per-color size stock (max 30)."
+        },
+        "images": {
+          "type": "array",
+          "description": "Product image URLs or compressed image assets (max 8)."
+        },
+        "videoUrl": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional product video URL."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 2500,
+          "description": "Detailed product description."
+        },
+        "isFlashSale": {
+          "type": "boolean",
+          "description": "Whether the product appears in Flash Sales."
+        },
+        "isTrending": {
+          "type": "boolean",
+          "description": "Whether the product appears in Trending."
+        },
+        "isBestSeller": {
+          "type": "boolean",
+          "description": "Whether the product appears in Best Sellers."
+        },
+        "isNewArrival": {
+          "type": "boolean",
+          "description": "Whether the product appears in New Arrivals."
+        },
+        "isVisible": {
+          "type": "boolean",
+          "description": "Whether the product is visible on the storefront."
+        },
+        "ratingAvg": {
+          "type": "number",
+          "description": "Average review rating from 0 to 5."
+        },
+        "reviewCount": {
+          "type": "number",
+          "description": "Total number of reviews."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update timestamp."
+        }
+      },
+      "required": ["name", "category", "price", "stock", "sizes", "colors", "images", "description", "isVisible", "createdAt", "updatedAt"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Storefront category metadata.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "slug": {
+          "type": "string",
+          "maxLength": 60,
+          "pattern": "^[a-z0-9\\-]+$"
+        },
+        "image": {
+          "type": "string",
+          "maxLength": 250000
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "sortOrder": {
+          "type": "number"
+        },
+        "isVisible": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["name", "slug", "image", "description", "sortOrder", "isVisible", "updatedAt"]
+    },
+    "Banner": {
+      "title": "Banner",
+      "description": "Hero promotional banner and flash sale countdown configuration.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "subtitle": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "ctaText": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "image": {
+          "type": "string",
+          "maxLength": 300000
+        },
+        "flashSaleEndAt": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["title", "subtitle", "ctaText", "image", "isActive", "updatedAt"]
+    },
+    "StoreSettings": {
+      "title": "StoreSettings",
+      "description": "Store-wide settings including delivery fees, WhatsApp number, and bank details.",
+      "type": "object",
+      "properties": {
+        "storeName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "slogan": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "contactEmail": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "whatsappNumber": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "instagramHandle": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "tiktokHandle": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "freeDeliveryThreshold": {
+          "type": "number"
+        },
+        "lagosDeliveryFee": {
+          "type": "number"
+        },
+        "interstateDeliveryFee": {
+          "type": "number"
+        },
+        "pickupAddress": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "bankName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "bankAccountName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "bankAccountNumber": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["storeName", "slogan", "contactEmail", "whatsappNumber", "freeDeliveryThreshold", "lagosDeliveryFee", "interstateDeliveryFee", "pickupAddress", "bankName", "bankAccountName", "bankAccountNumber", "updatedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Customer profile and saved shipping address (PII restricted to owner and admin).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "defaultAddress": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "defaultCity": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "defaultState": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "role": {
+          "type": "string",
+          "enum": ["customer", "admin"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer order with shipping, bank transfer receipt, and status tracking.",
+      "type": "object",
+      "properties": {
+        "orderNumber": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "customerName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "customerEmail": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "customerPhone": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "address": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "city": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "state": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "deliveryMethod": {
+          "type": "string",
+          "enum": [
+            "Pick up in store",
+            "Ifo / Sango Delivery",
+            "Waybill (outside Ogun State)",
+            "Door Delivery",
+            "Pickup"
+          ]
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["Bank Transfer", "Paystack"]
+        },
+        "paymentStatus": {
+          "type": "string",
+          "enum": [
+            "Awaiting Verification",
+            "Paid - Bank Transfer",
+            "Paid - Paystack",
+            "Payment Rejected",
+            "Paid"
+          ]
+        },
+        "paidAt": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "paystackReference": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "paymentReference": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "reference": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "paystackRefs": {
+          "type": "array",
+          "description": "Legacy Paystack references stored on older orders."
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "Ordered",
+            "Processing",
+            "Shipped",
+            "Out for Delivery",
+            "Ready for Pickup",
+            "Picked Up",
+            "Delivered",
+            "Cancelled"
+          ]
+        },
+        "items": {
+          "type": "array",
+          "description": "Line items included in the order (max 50)."
+        },
+        "subtotal": {
+          "type": "number"
+        },
+        "deliveryFee": {
+          "type": "number"
+        },
+        "waybillFee": {
+          "type": "number"
+        },
+        "total": {
+          "type": "number"
+        },
+        "recipientIsMe": {
+          "type": "boolean"
+        },
+        "recipientName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "recipientPhone": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "orderNote": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "receiptImage": {
+          "type": "string",
+          "maxLength": 1000000
+        },
+        "paymentRejectionReason": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "stockState": {
+          "type": "string",
+          "enum": ["deducted", "restored"],
+          "description": "Tracks whether order item quantities have been deducted from or restored to product color stock."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["orderNumber", "userId", "customerName", "customerEmail", "customerPhone", "address", "city", "state", "deliveryMethod", "paymentMethod", "paymentStatus", "status", "items", "subtotal", "deliveryFee", "total", "createdAt", "updatedAt"]
+    },
+    "Review": {
+      "title": "Review",
+      "description": "Customer product review and rating.",
+      "type": "object",
+      "properties": {
+        "productId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "rating": {
+          "type": "number"
+        },
+        "comment": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "verifiedPurchase": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["published", "hidden"]
+        },
+        "adminReply": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["productId", "userId", "userName", "rating", "comment", "verifiedPurchase", "status", "createdAt"]
+    },
+    "WishlistItem": {
+      "title": "WishlistItem",
+      "description": "Saved wishlist product reference for a user.",
+      "type": "object",
+      "properties": {
+        "productId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "addedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["productId", "addedAt"]
+    },
+    "CartItem": {
+      "title": "CartItem",
+      "description": "Persisted shopping cart item for a signed-in user.",
+      "type": "object",
+      "properties": {
+        "productId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "image": {
+          "type": "string",
+          "maxLength": 250000
+        },
+        "price": {
+          "type": "number"
+        },
+        "size": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "color": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "quantity": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["productId", "name", "image", "price", "size", "color", "quantity", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Publicly browsable store products; only admin can create, update, or delete."
+    },
+    "/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "The 7 store categories; publicly readable, admin writable."
+    },
+    "/banners/{bannerId}": {
+      "schema": { "$ref": "#/entities/Banner" },
+      "description": "Hero banner and flash sale schedule; publicly readable, admin writable."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/StoreSettings" },
+      "description": "Storefront configuration; publicly readable, admin writable."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Customer profile and PII; restricted strictly to document owner or admin."
+    },
+    "/users/{userId}/wishlist/{productId}": {
+      "schema": { "$ref": "#/entities/WishlistItem" },
+      "description": "User wishlist items; restricted to owner."
+    },
+    "/users/{userId}/cart/{itemId}": {
+      "schema": { "$ref": "#/entities/CartItem" },
+      "description": "User persisted cart items; restricted to owner."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Customer orders; owner can create, read, and finalize payment on own orders; admin can read all and update status."
+    },
+    "/orderTracking/{trackingId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Keyed order tracking lookup docs (keyed by orderNumber/reference + email) enabling login-free tracking without allowing list scraping."
+    },
+    "/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/Review" },
+      "description": "Product reviews; published reviews are publicly readable, signed-in verified users create own reviews, admin can moderate status/reply or delete."
+    }
+  }
+}

@@ -1,0 +1,271 @@
+export const CATEGORIES = [
+  'Home & Kitchen Utensils & Appliances',
+  'Baby & Kiddies',
+  'Beauty & Wellness',
+  'Home Comfort & Power',
+  'Fashion & Accessories',
+  'Flash Deals',
+  'New Arrivals',
+] as const;
+
+export type CategoryName = (typeof CATEGORIES)[number];
+
+export function normalizeCategoryName(raw: string | undefined | null): CategoryName {
+  if (!raw) return 'Fashion & Accessories';
+  const trimmed = raw.trim();
+  if ((CATEGORIES as readonly string[]).includes(trimmed)) {
+    return trimmed as CategoryName;
+  }
+  const lower = trimmed.toLowerCase();
+  if (
+    lower === 'clothes' ||
+    lower === 'clothing' ||
+    lower === 'eye glasses' ||
+    lower === 'eyeglasses' ||
+    lower === 'bags' ||
+    lower === 'caps' ||
+    lower === 'shoes' ||
+    lower === 'watches' ||
+    lower === 'fashion' ||
+    lower === 'accessories'
+  ) {
+    return 'Fashion & Accessories';
+  }
+  if (lower === 'kiddies' || lower === 'baby' || lower === 'baby & kiddies') {
+    return 'Baby & Kiddies';
+  }
+  if (lower.includes('kitchen') || lower.includes('utensil') || lower.includes('appliance')) {
+    return 'Home & Kitchen Utensils & Appliances';
+  }
+  if (lower.includes('beauty') || lower.includes('wellness')) {
+    return 'Beauty & Wellness';
+  }
+  if (lower.includes('comfort') || lower.includes('power')) {
+    return 'Home Comfort & Power';
+  }
+  if (lower.includes('flash')) return 'Flash Deals';
+  if (lower.includes('new arrival')) return 'New Arrivals';
+  return 'Fashion & Accessories';
+}
+
+export const NIGERIAN_STATES = [
+  'Lagos',
+  'Abuja (FCT)',
+  'Ogun',
+  'Oyo',
+  'Rivers',
+  'Kano',
+  'Enugu',
+  'Anambra',
+  'Delta',
+  'Edo',
+  'Kaduna',
+  'Kwara',
+  'Ondo',
+  'Osun',
+  'Ekiti',
+  'Akwa Ibom',
+  'Cross River',
+  'Abia',
+  'Imo',
+  'Plateau',
+  'Benue',
+  'Borno',
+  'Sokoto',
+] as const;
+
+export type OrderStatus =
+  | 'Ordered'
+  | 'Processing'
+  | 'Shipped'
+  | 'Out for Delivery'
+  | 'Ready for Pickup'
+  | 'Picked Up'
+  | 'Delivered'
+  | 'Cancelled';
+export type DeliveryMethod =
+  | 'Pick up in store'
+  | 'Ifo / Sango Delivery'
+  | 'Waybill (outside Ogun State)'
+  | 'Door Delivery'
+  | 'Pickup';
+export type PaymentMethod = 'Bank Transfer' | 'Paystack';
+export type PaymentStatus =
+  | 'Awaiting Verification'
+  | 'Paid - Bank Transfer'
+  | 'Paid - Paystack'
+  | 'Payment Rejected'
+  | 'Paid';
+
+export interface ColorSizeStock {
+  size: string;
+  stock: number;
+}
+
+export interface ColorVariant {
+  id: string;
+  name: string;
+  hex: string;
+  swatchImage?: string;
+  stock: number;
+  extraPrice?: number;
+  image?: string;
+  sizeStocks?: ColorSizeStock[];
+}
+
+export interface Product {
+  id: string;
+  name: string;
+  category: CategoryName;
+  price: number;
+  oldPrice: number;
+  stock: number;
+  sizes: string[];
+  colors: string[];
+  colorVariants?: ColorVariant[];
+  images: string[];
+  videoUrl?: string;
+  description: string;
+  isFlashSale: boolean;
+  isTrending: boolean;
+  isBestSeller: boolean;
+  isNewArrival: boolean;
+  isVisible: boolean;
+  ratingAvg: number;
+  reviewCount: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface Category {
+  id: string;
+  name: CategoryName;
+  slug: string;
+  image: string;
+  description: string;
+  sortOrder: number;
+  isVisible: boolean;
+}
+
+export interface Banner {
+  id: string;
+  title: string;
+  subtitle: string;
+  ctaText: string;
+  image: string;
+  flashSaleEndAt?: string;
+  isActive: boolean;
+}
+
+export interface StoreSettings {
+  storeName: string;
+  slogan: string;
+  contactEmail: string;
+  whatsappNumber: string;
+  instagramHandle: string;
+  tiktokHandle: string;
+  freeDeliveryThreshold: number;
+  lagosDeliveryFee: number;
+  interstateDeliveryFee: number;
+  pickupAddress: string;
+  bankName: string;
+  bankAccountName: string;
+  bankAccountNumber: string;
+}
+
+export interface UserProfile {
+  uid: string;
+  email: string;
+  displayName: string;
+  phone?: string;
+  defaultAddress?: string;
+  defaultCity?: string;
+  defaultState?: string;
+  role: 'customer' | 'admin';
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface CartItem {
+  id: string;
+  productId: string;
+  name: string;
+  image: string;
+  price: number;
+  size: string;
+  color: string;
+  quantity: number;
+}
+
+export interface OrderItem {
+  productId: string;
+  name: string;
+  image: string;
+  price: number;
+  size: string;
+  color: string;
+  quantity: number;
+}
+
+export interface Order {
+  id: string;
+  orderNumber: string;
+  userId: string;
+  customerName: string;
+  customerEmail: string;
+  customerPhone: string;
+  address: string;
+  city: string;
+  state: string;
+  deliveryMethod: DeliveryMethod;
+  paymentMethod: PaymentMethod;
+  paymentStatus: PaymentStatus;
+  paidAt?: string;
+  status: OrderStatus;
+  items: OrderItem[];
+  subtotal: number;
+  deliveryFee: number;
+  waybillFee?: number;
+  total: number;
+  recipientIsMe?: boolean;
+  recipientName?: string;
+  recipientPhone?: string;
+  orderNote?: string;
+  receiptImage?: string;
+  paymentRejectionReason?: string;
+  stockState?: 'deducted' | 'restored';
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type ReviewStatus = 'published' | 'hidden';
+
+export interface Review {
+  id: string;
+  productId: string;
+  userId: string;
+  userName: string;
+  rating: number;
+  comment: string;
+  verifiedPurchase: boolean;
+  status?: ReviewStatus;
+  adminReply?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type AppRoute =
+  | 'home'
+  | 'shop'
+  | 'product'
+  | 'cart'
+  | 'checkout'
+  | 'order-success'
+  | 'account'
+  | 'tracking'
+  | 'wishlist'
+  | 'admin';
+
+export const ADMIN_EMAIL = 'houseofomotuns@gmail.com';
+export const BRAND_LOGO_URL = '/assets/aistudio/house-of-omotuns-logo_5c1c4840.jpg';
+export const HERO_LOGO_URL = '/src/assets/images/logo_light_pink_1795728688180.jpg';

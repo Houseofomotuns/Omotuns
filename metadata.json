@@ -1,0 +1,6 @@
+{
+  "name": "House of Omotuns",
+  "description": "Shop Smart........ Live Stylish...... Curated luxury fashion, eyewear, bags, caps, shoes, watches, and kiddies wear.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
