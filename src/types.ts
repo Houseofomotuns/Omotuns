@@ -264,8 +264,17 @@ export type AppRoute =
   | 'account'
   | 'tracking'
   | 'wishlist'
-  | 'admin';
+  | 'admin'
+  | 'about'
+  | 'contact'
+  | 'privacy-policy'
+  | 'terms'
+  | 'shipping-and-returns'
+  | 'cookie-policy'
+  | 'blog';
+
+import { BRAND_ASSETS } from './data/brandAssets';
 
 export const ADMIN_EMAIL = 'houseofomotuns@gmail.com';
 export const BRAND_LOGO_URL = '/assets/aistudio/house-of-omotuns-logo_5c1c4840.jpg';
-export const HERO_LOGO_URL = '/src/assets/images/logo_light_pink_1795728688180.jpg';
+export const HERO_LOGO_URL = BRAND_ASSETS.logoLightPink;

@@ -13,6 +13,7 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [
+          'ads.txt',
           'favicon.png',
           'apple-touch-icon.png',
           'pwa-192x192.png',
@@ -53,6 +54,7 @@ export default defineConfig(() => {
         },
         workbox: {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          navigateFallbackDenylist: [/^\/ads\.txt$/],
           globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,webp,woff,woff2}'],
           runtimeCaching: [
             {
@@ -105,6 +107,28 @@ export default defineConfig(() => {
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          }
+          const distIndex = path.resolve(distDir, 'index.html');
+          if (fs.existsSync(distIndex)) {
+            const spaRoutes = [
+              'about',
+              'contact',
+              'privacy-policy',
+              'terms',
+              'shipping-and-returns',
+              'cookie-policy',
+              'blog',
+              'shop',
+              'cart',
+              'checkout',
+              'account',
+              'tracking',
+              'wishlist',
+              '404',
+            ];
+            for (const routeName of spaRoutes) {
+              fs.copyFileSync(distIndex, path.resolve(distDir, `${routeName}.html`));
+            }
           }
         },
       },

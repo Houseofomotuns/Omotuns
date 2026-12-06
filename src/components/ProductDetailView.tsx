@@ -18,6 +18,7 @@ import {
 import { useStore } from '../context/StoreContext';
 import { BRAND_LOGO_URL } from '../types';
 import { calcDiscountPercent, formatDateTime, formatNaira, getStockBadge } from '../utils/format';
+import { getFullProductDescription, getReliableProductImage } from '../utils/productCopy';
 import {
   findColorVariant,
   getColorVariants,
@@ -98,6 +99,9 @@ export const ProductDetailView: React.FC = () => {
     };
     product.images.forEach(pushUnique);
     colorVariants.forEach((v) => pushUnique(v.image));
+    if (list.length === 0) {
+      pushUnique(getReliableProductImage(product));
+    }
     return list;
   }, [product, colorVariants]);
 
@@ -806,7 +810,9 @@ export const ProductDetailView: React.FC = () => {
           <div className="pt-2 space-y-4 border-t border-pink-100">
             <div>
               <h2 className="text-sm font-semibold text-zinc-900 mb-1.5">Product Details</h2>
-              <p className="text-sm text-zinc-600 leading-relaxed">{product.description}</p>
+              <p className="text-sm text-zinc-600 leading-relaxed">
+                {getFullProductDescription(product)}
+              </p>
             </div>
 
             <div className="rounded-2xl bg-rose-50/70 p-4 space-y-2.5 text-xs text-zinc-700">

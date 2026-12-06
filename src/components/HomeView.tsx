@@ -1,26 +1,65 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
+  Award,
   Baby,
+  BookOpen,
+  ChevronDown,
   Clock,
   CookingPot,
   Fan,
   Flame,
+  Headphones,
   LayoutGrid,
+  MapPin,
+  Quote,
   Search,
+  ShieldCheck,
   Shirt,
   SlidersHorizontal,
   Sparkles,
   Star,
+  Truck,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { CATEGORIES, CategoryName, HERO_LOGO_URL } from '../types';
+import { BLOG_ARTICLES } from '../data/blogData';
+import { resolveBrandAssetUrl } from '../data/brandAssets';
+import { BRAND_LOGO_URL, CATEGORIES, CategoryName, HERO_LOGO_URL } from '../types';
+import { formatNaira } from '../utils/format';
+import { AdSlot } from './AdSlot';
 import { ContactStrip } from './ContactStrip';
 import { LagosClock } from './LagosClock';
 import { ProductCard } from './ProductCard';
 
 type CollectionTab = 'All' | 'Trending' | 'Best Sellers' | 'New Arrivals';
 type SortOption = 'featured' | 'price-asc' | 'price-desc' | 'newest' | 'rating';
+
+const STORE_TESTIMONIALS = [
+  {
+    id: 'testi_1',
+    name: 'Adebisi O.',
+    location: 'Ikeja, Lagos',
+    rating: 5,
+    quote:
+      'Ordered a quilted handbag and two-piece blazer set on Tuesday morning—bank transfer confirmation took less than 15 minutes and my parcel arrived the very next afternoon in neat packaging.',
+  },
+  {
+    id: 'testi_2',
+    name: 'Chidinma K.',
+    location: 'Wuse II, Abuja',
+    rating: 5,
+    quote:
+      'The digital air fryer and vacuum food flasks arrived safely in Abuja via waybill. Exactly as pictured on the website and customer care kept checking in until I collected them.',
+  },
+  {
+    id: 'testi_3',
+    name: 'Toluwanimi A.',
+    location: 'Ojokoro, Lagos',
+    rating: 5,
+    quote:
+      'I picked up my wristwatch and perfume gift set directly at No. 10, Oke Street, Ahmadiyah Bus-Stop. Warm service, authentic quality, and zero delivery fee for pickup!',
+  },
+];
 
 function getTimestampMs(ts: unknown): number {
   if (!ts) return 0;
@@ -51,7 +90,9 @@ export const HomeView: React.FC<{ mode: 'home' | 'shop' }> = ({ mode }) => {
   const {
     products,
     categories,
+    reviews,
     banner,
+    settings,
     selectedCategory,
     setSelectedCategory,
     searchQuery,
@@ -62,6 +103,7 @@ export const HomeView: React.FC<{ mode: 'home' | 'shop' }> = ({ mode }) => {
 
   const [collectionTab, setCollectionTab] = useState<CollectionTab>('All');
   const [sortBy, setSortBy] = useState<SortOption>('featured');
+  const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
   const [countdown, setCountdown] = useState({ hours: '14', mins: '32', secs: '45' });
 
   // Live Flash Sale Countdown
@@ -87,6 +129,15 @@ export const HomeView: React.FC<{ mode: 'home' | 'shop' }> = ({ mode }) => {
   }, [banner.flashSaleEndAt]);
 
   const visibleProducts = useMemo(() => products.filter((p) => p.isVisible), [products]);
+
+  const featuredProducts = useMemo(() => {
+    const prioritized = [...visibleProducts].sort(
+      (a, b) =>
+        Number(b.isBestSeller || b.isTrending || b.isNewArrival) -
+        Number(a.isBestSeller || a.isTrending || a.isNewArrival)
+    );
+    return prioritized.slice(0, Math.max(8, Math.min(visibleProducts.length, 8)));
+  }, [visibleProducts]);
 
   const flashSaleProducts = useMemo(
     () => visibleProducts.filter((p) => p.isFlashSale || p.oldPrice > p.price).slice(0, 4),
@@ -130,6 +181,58 @@ export const HomeView: React.FC<{ mode: 'home' | 'shop' }> = ({ mode }) => {
     return sorted;
   }, [visibleProducts, selectedCategory, collectionTab, searchQuery, sortBy]);
 
+  const displayedTestimonials = useMemo(() => {
+    const publishedLive = reviews
+      .filter((r) => r.status !== 'hidden' && r.comment.trim().length > 10)
+      .slice(0, 3)
+      .map((r) => ({
+        id: r.id,
+        name: r.userName || 'Verified Shopper',
+        location: 'Verified House of Omotuns Buyer',
+        rating: r.rating,
+        quote: r.comment,
+      }));
+    if (publishedLive.length >= 3) return publishedLive;
+    return [...publishedLive, ...STORE_TESTIMONIALS.slice(0, 3 - publishedLive.length)];
+  }, [reviews]);
+
+  const faqItems = useMemo(
+    () => [
+      {
+        question: 'How do I pay for my order on House of Omotuns?',
+        answer: `All orders on House of Omotuns are paid via Bank Transfer to ${settings.bankName} (${settings.bankAccountName} · ${settings.bankAccountNumber}). Simply transfer your exact order total at checkout, upload a screenshot or PDF of your payment receipt, and our admin verifies and confirms your order promptly.`,
+      },
+      {
+        question: 'How fast is delivery within Lagos and across other Nigerian states?',
+        answer: `Lagos & Ifo/Sango doorstep delivery arrives within 1–2 business days at ${formatNaira(
+          settings.lagosDeliveryFee
+        )}. Interstate nationwide waybill deliveries arrive within 2–4 business days at ${formatNaira(
+          settings.interstateDeliveryFee
+        )} + ₦500 park fee. Orders above ${formatNaira(settings.freeDeliveryThreshold)} qualify for FREE delivery.`,
+      },
+      {
+        question: 'Where is your physical store and can I pick up my order for free?',
+        answer: `Yes! Store pickup is 100% FREE (₦0) at our showroom: ${settings.pickupAddress}. Pickup hours are Monday to Saturday, 10:00 AM to 5:00 PM WAT once your payment is verified.`,
+      },
+      {
+        question: 'How do I track my order after uploading my payment receipt?',
+        answer:
+          'You can monitor live progress anytime from the Track Order page or your Account Order History using your Order Reference (e.g. HOO-2026-XXXX) and email address. Every milestone updates from Payment Verified through Processing, Shipped, and Delivered.',
+      },
+      {
+        question: 'What is your return, exchange, and refund policy?',
+        answer:
+          'Eligible unused items in original packaging with tags intact can be returned or exchanged within 7 days of delivery. Once inspected and approved, refunds are paid back to your bank account within 3–5 business days.',
+      },
+      {
+        question: 'Can I confirm product colors, sizes, or stock before ordering?',
+        answer:
+          'Yes! Each product page shows live stock counts per color and size. You can also ask Omotuns (our pink shopping assistant at the bottom-right) or message us on WhatsApp at +234 802 666 4757 or call +234 808 372 3275.',
+      },
+    ],
+    [settings]
+  );
+
   const handleCategoryPick = (cat: CategoryName | 'All') => {
     setSelectedCategory(cat);
     if (mode === 'home') {
@@ -164,9 +267,9 @@ export const HomeView: React.FC<{ mode: 'home' | 'shop' }> = ({ mode }) => {
               </div>
             </div>
 
-            <p className="mt-4 font-display text-lg sm:text-2xl font-medium text-[#0A0A0A] tracking-wide">
+            <h1 className="mt-4 font-display text-xl sm:text-3xl font-semibold text-[#0A0A0A] tracking-wide">
               Shop Smart... Live Stylish...
-            </p>
+            </h1>
 
             {/* Contact Strip Directly Under Logo (Black text, Pink icons) */}
             <div className="mt-5 w-full max-w-3xl pt-4 border-t border-pink-200/80">
@@ -175,24 +278,27 @@ export const HomeView: React.FC<{ mode: 'home' | 'shop' }> = ({ mode }) => {
 
             {/* Primary Hero CTAs */}
             <div className="mt-7 flex flex-wrap items-center justify-center gap-3.5">
-              <button
-                type="button"
-                onClick={() => navigate('shop', { category: 'All' })}
+              <a
+                href="/shop"
+                onClick={(e) => {
+                  e.preventDefault();
+                  navigate('shop', { category: 'All' });
+                }}
                 className="min-h-[48px] px-7 rounded-xl bg-[#EC4899] text-white text-sm font-semibold hover:bg-[#D4AF37] hover:text-[#0A0A0A] transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <span>Shop New Arrivals</span>
                 <ArrowRight className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const el = document.getElementById('flash-sales-section');
-                  el?.scrollIntoView({ behavior: 'smooth' });
+              </a>
+              <a
+                href="/blog"
+                onClick={(e) => {
+                  e.preventDefault();
+                  navigate('blog', { blogSlug: null });
                 }}
-                className="min-h-[48px] px-7 rounded-xl bg-white text-[#0A0A0A] text-sm font-semibold hover:bg-[#D4AF37] hover:text-[#0A0A0A] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="min-h-[48px] px-7 rounded-xl bg-white text-[#0A0A0A] text-sm font-semibold hover:bg-[#D4AF37] hover:text-[#0A0A0A] transition-colors whitespace-nowrap shrink-0 inline-flex items-center"
               >
-                Explore Flash Deals
-              </button>
+                Read Style Journal
+              </a>
             </div>
 
             <div className="mt-6 flex flex-wrap items-center justify-center gap-x-5 gap-y-1.5 text-xs text-zinc-700">
@@ -333,12 +439,52 @@ export const HomeView: React.FC<{ mode: 'home' | 'shop' }> = ({ mode }) => {
         </section>
       )}
 
+      {/* Featured Products Row (8+ Featured Picks when catalog has more than 8 items) */}
+      {mode === 'home' && visibleProducts.length > 8 && (
+        <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="flex items-end justify-between gap-4 mb-5">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-widest text-[#9A7210]">
+                Handpicked Customer Favorites
+              </p>
+              <h2 className="font-display text-2xl sm:text-3xl font-semibold text-[#0A0A0A] mt-0.5">
+                Featured Products
+              </h2>
+            </div>
+            <a
+              href="/shop"
+              onClick={(e) => {
+                e.preventDefault();
+                navigate('shop', { category: 'All' });
+              }}
+              className="text-xs font-semibold text-[#EC4899] hover:text-[#9A7210] inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+            >
+              <span>View Full Catalog</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </a>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+            {featuredProducts.map((product) => (
+              <ProductCard key={`feat-${product.id}`} product={product} />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Reserved hidden ad slot between products */}
+      <AdSlot slotId="between-products" />
+
       {/* Curated Collections & Filterable Catalog */}
       <section id="catalog-section" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-5 border-b border-[#D4AF37]/30">
           <div>
             <h2 className="font-display text-2xl sm:text-3xl font-semibold text-[#0A0A0A]">
-              {selectedCategory === 'All' ? 'Curated Boutique' : selectedCategory}
+              {selectedCategory === 'All'
+                ? mode === 'home' && visibleProducts.length <= 8
+                  ? 'Featured Products & Curated Boutique'
+                  : 'Curated Boutique'
+                : selectedCategory}
             </h2>
             <p className="text-xs sm:text-sm text-zinc-500 mt-1 tabular-nums flex items-center flex-wrap gap-2">
               <span>
@@ -401,22 +547,51 @@ export const HomeView: React.FC<{ mode: 'home' | 'shop' }> = ({ mode }) => {
 
         {filteredProducts.length === 0 ? (
           visibleProducts.length === 0 ? (
-            <div className="py-16 text-center bg-[#FFF1F2]/60 rounded-3xl border border-[#D4AF37]/30 mt-6 px-4">
-              <Sparkles className="w-8 h-8 text-[#EC4899] mx-auto mb-3" />
-              <h3 className="font-display text-xl font-semibold text-[#0A0A0A]">
-                Boutique Collection Coming Soon
-              </h3>
-              <p className="text-sm text-zinc-500 mt-1 max-w-md mx-auto">
-                Our curated House of Omotuns pieces are being prepared for you. Check back shortly!
-              </p>
+            <div className="mt-6 space-y-6">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+                {categories.slice(0, 6).map((cat) => (
+                  <a
+                    key={cat.id}
+                    href="/shop"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      setSelectedCategory(cat.name);
+                      navigate('shop', { category: cat.name });
+                    }}
+                    className="group rounded-2xl bg-white border border-[#D4AF37]/30 overflow-hidden hover:border-[#EC4899] transition-all flex flex-col"
+                  >
+                    <div className="aspect-[16/9] bg-[#FFF1F2] overflow-hidden">
+                      <img
+                        src={resolveBrandAssetUrl(cat.image)}
+                        alt={cat.name}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                      />
+                    </div>
+                    <div className="p-4 flex-1 flex flex-col justify-between">
+                      <div>
+                        <h3 className="font-display text-lg font-semibold text-[#0A0A0A] group-hover:text-[#EC4899]">
+                          {cat.name}
+                        </h3>
+                        <p className="text-xs text-zinc-600 mt-1 leading-relaxed">{cat.description}</p>
+                      </div>
+                      <span className="mt-3 text-xs font-bold text-[#9A7210] inline-flex items-center gap-1">
+                        Explore Collection <ArrowRight className="w-3.5 h-3.5" />
+                      </span>
+                    </div>
+                  </a>
+                ))}
+              </div>
               {isAdmin && (
-                <button
-                  type="button"
-                  onClick={() => navigate('admin')}
-                  className="mt-5 px-5 py-2.5 rounded-xl bg-[#EC4899] text-white text-sm font-semibold hover:bg-[#D4AF37] hover:text-[#0A0A0A] transition-colors cursor-pointer"
-                >
-                  Add Product in Admin
-                </button>
+                <div className="text-center">
+                  <button
+                    type="button"
+                    onClick={() => navigate('admin')}
+                    className="px-5 py-2.5 rounded-xl bg-[#EC4899] text-white text-sm font-semibold hover:bg-[#D4AF37] hover:text-[#0A0A0A] transition-colors cursor-pointer"
+                  >
+                    Manage Store Inventory in Admin
+                  </button>
+                </div>
               )}
             </div>
           ) : (
@@ -447,6 +622,262 @@ export const HomeView: React.FC<{ mode: 'home' | 'shop' }> = ({ mode }) => {
           </div>
         )}
       </section>
+
+      {/* Editorial, Trust & FAQ Sections on Homepage */}
+      {mode === 'home' && (
+        <>
+          {/* About House of Omotuns Snippet */}
+          <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div className="rounded-3xl bg-gradient-to-br from-[#FFF1F2] via-white to-[#FCE7F3]/50 border border-[#D4AF37]/35 p-6 sm:p-10 grid md:grid-cols-12 gap-6 items-center">
+              <div className="md:col-span-4 flex justify-center">
+                <img
+                  src={BRAND_LOGO_URL}
+                  alt="House of Omotuns Showroom Emblem"
+                  referrerPolicy="no-referrer"
+                  className="w-32 h-32 sm:w-40 sm:h-40 rounded-full object-contain bg-[#0A0A0A] ring-2 ring-[#D4AF37] shadow-md"
+                />
+              </div>
+              <div className="md:col-span-8 space-y-3 text-center md:text-left">
+                <p className="text-xs font-bold uppercase tracking-[0.2em] text-[#9A7210]">
+                  About House of Omotuns
+                </p>
+                <h2 className="font-display text-2xl sm:text-3xl font-semibold text-[#0A0A0A]">
+                  Curated Fashion, Home Essentials &amp; Everyday Luxury in Lagos
+                </h2>
+                <p className="text-sm text-zinc-700 leading-relaxed">
+                  Operating from our Lagos showroom at <strong>{settings.pickupAddress}</strong>, House of Omotuns brings together classy fashion pieces, kitchen appliances, beauty &amp; wellness favorites, and kids essentials at fair Naira prices. Every order is carefully verified before dispatch so you shop with confidence.
+                </p>
+                <div className="pt-1 flex flex-wrap justify-center md:justify-start gap-3">
+                  <a
+                    href="/about"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      navigate('about');
+                    }}
+                    className="min-h-[42px] px-5 rounded-xl bg-[#0A0A0A] text-[#D4AF37] text-xs sm:text-sm font-semibold hover:bg-[#D4AF37] hover:text-[#0A0A0A] transition-colors inline-flex items-center gap-2"
+                  >
+                    <span>Read Our Full Story</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </a>
+                  <a
+                    href="/contact"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      navigate('contact');
+                    }}
+                    className="min-h-[42px] px-5 rounded-xl bg-white border border-pink-200 text-[#0A0A0A] text-xs sm:text-sm font-semibold hover:border-[#EC4899] transition-colors inline-flex items-center gap-2"
+                  >
+                    <MapPin className="w-4 h-4 text-[#EC4899]" />
+                    <span>Visit or Contact Us</span>
+                  </a>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Why Shop With Us */}
+          <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div className="text-center max-w-2xl mx-auto mb-6">
+              <p className="text-xs font-bold uppercase tracking-[0.2em] text-[#9A7210]">
+                The Omotuns Standard
+              </p>
+              <h2 className="font-display text-2xl sm:text-3xl font-semibold text-[#0A0A0A] mt-1">
+                Why Shop With Us
+              </h2>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="rounded-2xl bg-white border border-pink-100 p-5 space-y-2 shadow-xs">
+                <span className="w-10 h-10 rounded-xl bg-[#FFF1F2] text-[#EC4899] flex items-center justify-center">
+                  <Award className="w-5 h-5" />
+                </span>
+                <h3 className="text-sm font-bold text-[#0A0A0A]">Quality Inspected Items</h3>
+                <p className="text-xs text-zinc-600 leading-relaxed">
+                  Every dress, bag, wristwatch, and home appliance is checked by hand before dispatch so what you order is what arrives.
+                </p>
+              </div>
+              <div className="rounded-2xl bg-white border border-pink-100 p-5 space-y-2 shadow-xs">
+                <span className="w-10 h-10 rounded-xl bg-[#FFF1F2] text-[#9A7210] flex items-center justify-center">
+                  <Truck className="w-5 h-5" />
+                </span>
+                <h3 className="text-sm font-bold text-[#0A0A0A]">Fast Lagos &amp; Nationwide Shipping</h3>
+                <p className="text-xs text-zinc-600 leading-relaxed">
+                  1–2 business days within Lagos, 2–4 days interstate via trusted waybill, and 100% free pickup in Ojokoro.
+                </p>
+              </div>
+              <div className="rounded-2xl bg-white border border-pink-100 p-5 space-y-2 shadow-xs">
+                <span className="w-10 h-10 rounded-xl bg-[#FFF1F2] text-[#EC4899] flex items-center justify-center">
+                  <ShieldCheck className="w-5 h-5" />
+                </span>
+                <h3 className="text-sm font-bold text-[#0A0A0A]">Verified Bank Transfer Security</h3>
+                <p className="text-xs text-zinc-600 leading-relaxed">
+                  No hidden card surcharges—pay securely to OMOTUNS BEAUTY WORLD (Moniepoint) with receipt confirmation and live order tracking.
+                </p>
+              </div>
+              <div className="rounded-2xl bg-white border border-pink-100 p-5 space-y-2 shadow-xs">
+                <span className="w-10 h-10 rounded-xl bg-[#FFF1F2] text-[#9A7210] flex items-center justify-center">
+                  <Headphones className="w-5 h-5" />
+                </span>
+                <h3 className="text-sm font-bold text-[#0A0A0A]">Real Human Care &amp; 7-Day Returns</h3>
+                <p className="text-xs text-zinc-600 leading-relaxed">
+                  Direct phone, WhatsApp, and Omotuns assistant support Monday to Saturday, backed by a transparent 7-day exchange policy.
+                </p>
+              </div>
+            </div>
+          </section>
+
+          {/* Customer Testimonials / Verified Reviews */}
+          <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div className="flex items-end justify-between gap-4 mb-6">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-[0.2em] text-[#9A7210]">
+                  Loved Across Nigeria
+                </p>
+                <h2 className="font-display text-2xl sm:text-3xl font-semibold text-[#0A0A0A] mt-1">
+                  Customer Testimonials &amp; Reviews
+                </h2>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+              {displayedTestimonials.map((item) => (
+                <div
+                  key={item.id}
+                  className="rounded-2xl bg-[#FFF1F2]/60 border border-[#D4AF37]/30 p-5 flex flex-col justify-between gap-4"
+                >
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-0.5">
+                        {[1, 2, 3, 4, 5].map((s) => (
+                          <Star
+                            key={s}
+                            className={`w-4 h-4 ${
+                              s <= Math.round(item.rating)
+                                ? 'fill-[#D4AF37] text-[#D4AF37]'
+                                : 'text-zinc-300'
+                            }`}
+                          />
+                        ))}
+                      </div>
+                      <Quote className="w-4 h-4 text-[#EC4899]/60" />
+                    </div>
+                    <p className="text-xs sm:text-sm text-zinc-700 leading-relaxed">
+                      &ldquo;{item.quote}&rdquo;
+                    </p>
+                  </div>
+                  <div className="pt-3 border-t border-pink-200/60">
+                    <p className="text-xs font-bold text-[#0A0A0A]">{item.name}</p>
+                    <p className="text-[11px] text-zinc-500">{item.location}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* Journal / Blog Highlights */}
+          <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div className="flex items-end justify-between gap-4 mb-6">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-[0.2em] text-[#9A7210] inline-flex items-center gap-1.5">
+                  <BookOpen className="w-3.5 h-3.5 text-[#EC4899]" />
+                  <span>Shopping &amp; Style Journal</span>
+                </p>
+                <h2 className="font-display text-2xl sm:text-3xl font-semibold text-[#0A0A0A] mt-1">
+                  Helpful Guides for Smart Shoppers
+                </h2>
+              </div>
+              <a
+                href="/blog"
+                onClick={(e) => {
+                  e.preventDefault();
+                  navigate('blog', { blogSlug: null });
+                }}
+                className="text-xs font-semibold text-[#EC4899] hover:text-[#9A7210] inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+              >
+                <span>Read All 5 Articles</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </a>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+              {BLOG_ARTICLES.slice(0, 3).map((article) => (
+                <a
+                  key={article.slug}
+                  href={`/blog/${article.slug}`}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    navigate('blog', { blogSlug: article.slug });
+                  }}
+                  className="group bg-white rounded-2xl border border-pink-100 overflow-hidden hover:border-[#D4AF37] transition-all flex flex-col"
+                >
+                  <div className="aspect-[16/10] bg-[#FFF1F2] overflow-hidden">
+                    <img
+                      src={article.coverImage}
+                      alt={article.coverAlt}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                    />
+                  </div>
+                  <div className="p-4 flex-1 flex flex-col justify-between gap-2">
+                    <div>
+                      <span className="text-[11px] font-semibold text-[#EC4899]">
+                        {article.category} · {article.readTime}
+                      </span>
+                      <h3 className="mt-1 text-sm font-bold text-[#0A0A0A] line-clamp-2 group-hover:text-[#EC4899]">
+                        {article.title}
+                      </h3>
+                      <p className="mt-1.5 text-xs text-zinc-600 line-clamp-2">{article.excerpt}</p>
+                    </div>
+                    <span className="text-xs font-bold text-[#9A7210] inline-flex items-center gap-1 pt-1">
+                      Read Guide <ArrowRight className="w-3.5 h-3.5" />
+                    </span>
+                  </div>
+                </a>
+              ))}
+            </div>
+          </section>
+
+          {/* Frequently Asked Questions (6+ Questions) */}
+          <section className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div className="text-center mb-6">
+              <p className="text-xs font-bold uppercase tracking-[0.2em] text-[#9A7210]">
+                Answers Before You Order
+              </p>
+              <h2 className="font-display text-2xl sm:text-3xl font-semibold text-[#0A0A0A] mt-1">
+                Frequently Asked Questions
+              </h2>
+            </div>
+            <div className="space-y-3">
+              {faqItems.map((faq, idx) => {
+                const isOpen = openFaqIdx === idx;
+                return (
+                  <div
+                    key={faq.question}
+                    className="rounded-2xl bg-white border border-pink-100 overflow-hidden"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setOpenFaqIdx(isOpen ? null : idx)}
+                      aria-expanded={isOpen}
+                      className="w-full px-5 py-4 text-left flex items-center justify-between gap-4 hover:bg-[#FFF1F2]/50 transition-colors cursor-pointer"
+                    >
+                      <span className="text-sm font-semibold text-[#0A0A0A]">{faq.question}</span>
+                      <ChevronDown
+                        className={`w-4 h-4 text-[#EC4899] shrink-0 transition-transform ${
+                          isOpen ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
+                    {isOpen && (
+                      <div className="px-5 pb-4 text-xs sm:text-sm text-zinc-600 leading-relaxed border-t border-pink-50 pt-3">
+                        {faq.answer}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        </>
+      )}
     </div>
   );
 };
+

@@ -11,6 +11,16 @@ import { AdminDashboardView } from './components/AdminDashboardView';
 import { WelcomeModal } from './components/WelcomeModal';
 import { OmotunsAssistant } from './components/OmotunsAssistant';
 import { Footer } from './components/Footer';
+import { AdSlot } from './components/AdSlot';
+import { BlogView } from './components/BlogView';
+import {
+  AboutPage,
+  ContactPage,
+  CookiePolicyPage,
+  PrivacyPolicyPage,
+  ShippingReturnsPage,
+  TermsPage,
+} from './components/InfoPagesView';
 import { AppInstallPopup, OfflineIndicator } from './hooks/usePWAInstall';
 
 const ToastStack: React.FC = () => {
@@ -46,6 +56,7 @@ const StorefrontShell: React.FC = () => {
       <AppInstallPopup />
       <WelcomeModal />
       <Header />
+      <AdSlot slotId="below-header" />
       <ToastStack />
       <main className="flex-1">
         {route === 'home' && <HomeView mode="home" />}
@@ -58,6 +69,13 @@ const StorefrontShell: React.FC = () => {
         {route === 'tracking' && <AccountView initialTab="tracking" />}
         {route === 'wishlist' && <AccountView initialTab="wishlist" />}
         {route === 'admin' && <AdminDashboardView />}
+        {route === 'about' && <AboutPage />}
+        {route === 'contact' && <ContactPage />}
+        {route === 'privacy-policy' && <PrivacyPolicyPage />}
+        {route === 'terms' && <TermsPage />}
+        {route === 'shipping-and-returns' && <ShippingReturnsPage />}
+        {route === 'cookie-policy' && <CookiePolicyPage />}
+        {route === 'blog' && <BlogView />}
       </main>
       <Footer />
       <OmotunsAssistant />

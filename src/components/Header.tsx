@@ -1,8 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
+  BookOpen,
   Heart,
   Home,
+  Info,
+  Mail,
+  Menu,
   Phone,
   Search,
   ShieldCheck,
@@ -14,8 +18,9 @@ import {
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { AppInstallTopBar, PWAInstallButton } from '../hooks/usePWAInstall';
-import { Product } from '../types';
+import { AppRoute, Product } from '../types';
 import { formatNaira } from '../utils/format';
+import { getReliableProductImage } from '../utils/productCopy';
 
 export const Header: React.FC = () => {
   const {
@@ -32,6 +37,7 @@ export const Header: React.FC = () => {
     settings,
   } = useStore();
   const [bannerDismissed, setBannerDismissed] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [searchFocused, setSearchFocused] = useState(false);
   const desktopSearchRef = useRef<HTMLDivElement>(null);
   const mobileSearchRef = useRef<HTMLDivElement>(null);
@@ -85,6 +91,16 @@ export const Header: React.FC = () => {
     navigate('product', { productId });
   };
 
+  const goToNav = (
+    e: React.MouseEvent,
+    nextRoute: AppRoute,
+    options?: { category?: 'All'; blogSlug?: null }
+  ) => {
+    e.preventDefault();
+    setMobileMenuOpen(false);
+    navigate(nextRoute, options);
+  };
+
   const showDropdown = searchFocused && searchQuery.trim().length > 0;
 
   return (
@@ -121,66 +137,96 @@ export const Header: React.FC = () => {
 
         {/* Main Header (Black background with small gold text) */}
         <header className="bg-[#0A0A0A]/95 backdrop-blur-md border-b border-[#D4AF37]/30">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-14 md:h-16 flex items-center justify-between gap-4 md:gap-8">
-          {/* Zone 1: Text-only Gold Brand Name on Black */}
-          <button
-            type="button"
-            onClick={() => navigate('home', { category: 'All' })}
-            className="flex items-center whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4AF37] rounded-lg px-1 py-1"
-            aria-label="House of Omotuns Home"
-          >
-            <span className="font-display text-xs sm:text-sm font-semibold uppercase tracking-[0.2em] text-[#D4AF37]">
-              HOUSE OF OMOTUNS
-            </span>
-          </button>
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-14 md:h-16 flex items-center justify-between gap-3 md:gap-6">
+          {/* Zone 1: Mobile Menu Toggle + Text-only Gold Brand Name on Black */}
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+              aria-expanded={mobileMenuOpen}
+              className="md:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-[#D4AF37] hover:bg-white/10 cursor-pointer"
+            >
+              {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+            </button>
+
+            <a
+              href="/"
+              onClick={(e) => goToNav(e, 'home', { category: 'All' })}
+              className="flex items-center whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4AF37] rounded-lg px-1 py-1"
+              aria-label="House of Omotuns Home"
+            >
+              <span className="font-display text-xs sm:text-sm font-semibold uppercase tracking-[0.2em] text-[#D4AF37]">
+                HOUSE OF OMOTUNS
+              </span>
+            </a>
+          </div>
 
           {/* Zone 2: Desktop Navigation + Global Search */}
-          <div className="hidden md:flex items-center gap-5 flex-1 max-w-3xl">
-            <nav className="flex items-center gap-5 text-sm font-medium text-zinc-200">
-              <button
-                type="button"
-                onClick={() => navigate('home', { category: 'All' })}
-                className={`whitespace-nowrap shrink-0 hover:text-[#EC4899] transition-colors cursor-pointer ${
+          <div className="hidden md:flex items-center gap-3 lg:gap-5 flex-1 min-w-0 max-w-3xl">
+            <nav aria-label="Main Navigation" className="flex items-center gap-2.5 lg:gap-4 text-xs lg:text-sm font-medium text-zinc-200">
+              <a
+                href="/"
+                onClick={(e) => goToNav(e, 'home', { category: 'All' })}
+                className={`whitespace-nowrap shrink-0 hover:text-[#EC4899] transition-colors ${
                   route === 'home' ? 'text-[#D4AF37] font-semibold' : ''
                 }`}
               >
                 Home
-              </button>
-              <button
-                type="button"
-                onClick={() => navigate('shop', { category: 'All' })}
-                className={`whitespace-nowrap shrink-0 hover:text-[#EC4899] transition-colors cursor-pointer ${
+              </a>
+              <a
+                href="/shop"
+                onClick={(e) => goToNav(e, 'shop', { category: 'All' })}
+                className={`whitespace-nowrap shrink-0 hover:text-[#EC4899] transition-colors ${
                   route === 'shop' ? 'text-[#D4AF37] font-semibold' : ''
                 }`}
               >
-                Shop All
-              </button>
-              <button
-                type="button"
-                onClick={() => navigate('tracking')}
-                className={`whitespace-nowrap shrink-0 hover:text-[#EC4899] transition-colors cursor-pointer ${
-                  route === 'tracking' ? 'text-[#D4AF37] font-semibold' : ''
+                Shop
+              </a>
+              <a
+                href="/about"
+                onClick={(e) => goToNav(e, 'about')}
+                className={`whitespace-nowrap shrink-0 hover:text-[#EC4899] transition-colors ${
+                  route === 'about' ? 'text-[#D4AF37] font-semibold' : ''
                 }`}
               >
-                Track Order
-              </button>
+                About
+              </a>
+              <a
+                href="/blog"
+                onClick={(e) => goToNav(e, 'blog', { blogSlug: null })}
+                className={`whitespace-nowrap shrink-0 hover:text-[#EC4899] transition-colors ${
+                  route === 'blog' ? 'text-[#D4AF37] font-semibold' : ''
+                }`}
+              >
+                Blog
+              </a>
+              <a
+                href="/contact"
+                onClick={(e) => goToNav(e, 'contact')}
+                className={`whitespace-nowrap shrink-0 hover:text-[#EC4899] transition-colors ${
+                  route === 'contact' ? 'text-[#D4AF37] font-semibold' : ''
+                }`}
+              >
+                Contact
+              </a>
               {isAdmin && (
-                <button
-                  type="button"
-                  onClick={() => navigate('admin')}
-                  className={`inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 px-3 py-1.5 rounded-xl border transition-colors cursor-pointer ${
+                <a
+                  href="/admin"
+                  onClick={(e) => goToNav(e, 'admin')}
+                  className={`inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 px-2.5 py-1 rounded-xl border transition-colors ${
                     route === 'admin'
                       ? 'bg-[#D4AF37] text-[#0A0A0A] border-[#D4AF37] font-semibold'
                       : 'bg-[#D4AF37]/15 text-[#D4AF37] border-[#D4AF37]/50 hover:bg-[#D4AF37] hover:text-[#0A0A0A] font-semibold'
                   }`}
                 >
-                  <ShieldCheck className="w-4 h-4" />
-                  <span>Admin Dashboard</span>
-                </button>
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>Admin</span>
+                </a>
               )}
             </nav>
 
-            <div ref={desktopSearchRef} className="relative flex-1 max-w-md ml-auto">
+            <div ref={desktopSearchRef} className="relative flex-1 min-w-[130px] max-w-[190px] lg:max-w-xs xl:max-w-sm ml-auto">
               <form onSubmit={handleSearchSubmit} className="relative">
                 <Search className="w-4 h-4 text-[#D4AF37]/80 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
@@ -229,7 +275,7 @@ export const Header: React.FC = () => {
                             className="w-full flex items-center gap-3 p-3 text-left hover:bg-[#FFF1F2] transition-colors cursor-pointer"
                           >
                             <img
-                              src={p.images[0]}
+                              src={getReliableProductImage(p)}
                               alt={p.name}
                               referrerPolicy="no-referrer"
                               className="w-11 h-11 rounded-lg object-cover bg-rose-50 shrink-0 border border-pink-100"
@@ -376,7 +422,7 @@ export const Header: React.FC = () => {
                         className="w-full flex items-center gap-3 p-3 text-left hover:bg-[#FFF1F2] transition-colors cursor-pointer"
                       >
                         <img
-                          src={p.images[0]}
+                          src={getReliableProductImage(p)}
                           alt={p.name}
                           referrerPolicy="no-referrer"
                           className="w-11 h-11 rounded-lg object-cover bg-rose-50 shrink-0 border border-pink-100"
@@ -429,6 +475,99 @@ export const Header: React.FC = () => {
               <ShieldCheck className="w-3.5 h-3.5" />
               <span>Admin Dashboard</span>
             </button>
+          </div>
+        )}
+        {/* Mobile Slide-Down Navigation Drawer (Clear Links for Mobile Visitors) */}
+        {mobileMenuOpen && (
+          <div className="md:hidden bg-[#0A0A0A] border-t border-[#D4AF37]/30 px-4 py-4 space-y-3 text-sm">
+            <div className="grid grid-cols-2 gap-2">
+              <a
+                href="/"
+                onClick={(e) => goToNav(e, 'home', { category: 'All' })}
+                className={`px-3 py-2.5 rounded-xl border inline-flex items-center gap-2 font-medium ${
+                  route === 'home'
+                    ? 'border-[#D4AF37] bg-[#D4AF37]/15 text-[#D4AF37]'
+                    : 'border-zinc-800 text-zinc-200'
+                }`}
+              >
+                <Home className="w-4 h-4 text-[#EC4899]" />
+                <span>Home</span>
+              </a>
+              <a
+                href="/shop"
+                onClick={(e) => goToNav(e, 'shop', { category: 'All' })}
+                className={`px-3 py-2.5 rounded-xl border inline-flex items-center gap-2 font-medium ${
+                  route === 'shop'
+                    ? 'border-[#D4AF37] bg-[#D4AF37]/15 text-[#D4AF37]'
+                    : 'border-zinc-800 text-zinc-200'
+                }`}
+              >
+                <Store className="w-4 h-4 text-[#EC4899]" />
+                <span>Shop</span>
+              </a>
+              <a
+                href="/about"
+                onClick={(e) => goToNav(e, 'about')}
+                className={`px-3 py-2.5 rounded-xl border inline-flex items-center gap-2 font-medium ${
+                  route === 'about'
+                    ? 'border-[#D4AF37] bg-[#D4AF37]/15 text-[#D4AF37]'
+                    : 'border-zinc-800 text-zinc-200'
+                }`}
+              >
+                <Info className="w-4 h-4 text-[#D4AF37]" />
+                <span>About Us</span>
+              </a>
+              <a
+                href="/blog"
+                onClick={(e) => goToNav(e, 'blog', { blogSlug: null })}
+                className={`px-3 py-2.5 rounded-xl border inline-flex items-center gap-2 font-medium ${
+                  route === 'blog'
+                    ? 'border-[#D4AF37] bg-[#D4AF37]/15 text-[#D4AF37]'
+                    : 'border-zinc-800 text-zinc-200'
+                }`}
+              >
+                <BookOpen className="w-4 h-4 text-[#EC4899]" />
+                <span>Blog</span>
+              </a>
+              <a
+                href="/contact"
+                onClick={(e) => goToNav(e, 'contact')}
+                className={`px-3 py-2.5 rounded-xl border inline-flex items-center gap-2 font-medium ${
+                  route === 'contact'
+                    ? 'border-[#D4AF37] bg-[#D4AF37]/15 text-[#D4AF37]'
+                    : 'border-zinc-800 text-zinc-200'
+                }`}
+              >
+                <Mail className="w-4 h-4 text-[#D4AF37]" />
+                <span>Contact</span>
+              </a>
+              <a
+                href="/tracking"
+                onClick={(e) => goToNav(e, 'tracking')}
+                className={`px-3 py-2.5 rounded-xl border inline-flex items-center gap-2 font-medium ${
+                  route === 'tracking'
+                    ? 'border-[#D4AF37] bg-[#D4AF37]/15 text-[#D4AF37]'
+                    : 'border-zinc-800 text-zinc-200'
+                }`}
+              >
+                <Truck className="w-4 h-4 text-[#EC4899]" />
+                <span>Track Order</span>
+              </a>
+            </div>
+            <div className="pt-2 border-t border-zinc-800 flex flex-wrap gap-x-4 gap-y-2 text-xs text-zinc-400">
+              <a href="/shipping-and-returns" onClick={(e) => goToNav(e, 'shipping-and-returns')} className="hover:text-[#EC4899]">
+                Shipping &amp; Returns
+              </a>
+              <a href="/privacy-policy" onClick={(e) => goToNav(e, 'privacy-policy')} className="hover:text-[#EC4899]">
+                Privacy Policy
+              </a>
+              <a href="/terms" onClick={(e) => goToNav(e, 'terms')} className="hover:text-[#EC4899]">
+                Terms
+              </a>
+              <a href="/cookie-policy" onClick={(e) => goToNav(e, 'cookie-policy')} className="hover:text-[#EC4899]">
+                Cookies
+              </a>
+            </div>
           </div>
         )}
       </header>

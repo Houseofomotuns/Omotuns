@@ -207,6 +207,11 @@ async function startServer() {
     }
   });
 
+  app.get('/ads.txt', (_req: Request, res: Response) => {
+    res.type('text/plain; charset=utf-8');
+    res.send('google.com, pub-2215050688687450, DIRECT, f08c47fec0942fa0');
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

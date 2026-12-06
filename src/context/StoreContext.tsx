@@ -106,9 +106,13 @@ interface StoreContextValue {
   // Navigation
   route: AppRoute;
   selectedProductId: string | null;
+  selectedBlogSlug: string | null;
   selectedCategory: CategoryName | 'All';
   searchQuery: string;
-  navigate: (route: AppRoute, options?: { productId?: string; category?: CategoryName | 'All' }) => void;
+  navigate: (
+    route: AppRoute,
+    options?: { productId?: string; category?: CategoryName | 'All'; blogSlug?: string | null }
+  ) => void;
   setSelectedCategory: (cat: CategoryName | 'All') => void;
   setSearchQuery: (q: string) => void;
 
@@ -282,30 +286,210 @@ function normalizeLegacyOrder(order: Order): Order {
   return order;
 }
 
+function parseLocationState(
+  pathname: string,
+  search: string
+): { route: AppRoute; productId?: string; blogSlug?: string | null; trackCode: string; trackEmail: string } {
+  const params = new URLSearchParams(search);
+  const trackCode = (params.get('track') || params.get('order') || '').trim();
+  const trackEmail = (params.get('email') || '').trim();
+  if (trackCode) {
+    return { route: 'tracking', trackCode, trackEmail };
+  }
+
+  const cleanPath = pathname.replace(/\/+$/, '') || '/';
+  const lower = cleanPath.toLowerCase();
+
+  if (lower === '/shop') return { route: 'shop', trackCode, trackEmail };
+  if (lower === '/cart') return { route: 'cart', trackCode, trackEmail };
+  if (lower === '/checkout') return { route: 'checkout', trackCode, trackEmail };
+  if (lower === '/order-success') return { route: 'order-success', trackCode, trackEmail };
+  if (lower === '/account') return { route: 'account', trackCode, trackEmail };
+  if (lower === '/tracking' || lower === '/track-order') {
+    return { route: 'tracking', trackCode, trackEmail };
+  }
+  if (lower === '/wishlist') return { route: 'wishlist', trackCode, trackEmail };
+  if (lower === '/admin') return { route: 'admin', trackCode, trackEmail };
+  if (lower === '/about' || lower === '/about-us') {
+    return { route: 'about', trackCode, trackEmail };
+  }
+  if (lower === '/contact' || lower === '/contact-us') {
+    return { route: 'contact', trackCode, trackEmail };
+  }
+  if (lower === '/privacy-policy' || lower === '/privacy') {
+    return { route: 'privacy-policy', trackCode, trackEmail };
+  }
+  if (lower === '/terms' || lower === '/terms-and-conditions') {
+    return { route: 'terms', trackCode, trackEmail };
+  }
+  if (lower === '/shipping-and-returns' || lower === '/shipping' || lower === '/returns') {
+    return { route: 'shipping-and-returns', trackCode, trackEmail };
+  }
+  if (lower === '/cookie-policy' || lower === '/cookies') {
+    return { route: 'cookie-policy', trackCode, trackEmail };
+  }
+  if (lower === '/blog' || lower === '/journal') {
+    return { route: 'blog', blogSlug: null, trackCode, trackEmail };
+  }
+  if (lower.startsWith('/blog/')) {
+    const slug = decodeURIComponent(cleanPath.slice('/blog/'.length)).trim() || null;
+    return { route: 'blog', blogSlug: slug, trackCode, trackEmail };
+  }
+  if (lower === '/product') {
+    return { route: 'product', trackCode, trackEmail };
+  }
+  if (lower.startsWith('/product/')) {
+    const productId = decodeURIComponent(cleanPath.slice('/product/'.length)).trim();
+    return { route: 'product', productId: productId || undefined, trackCode, trackEmail };
+  }
+
+  return { route: 'home', trackCode, trackEmail };
+}
+
+function buildRoutePath(
+  nextRoute: AppRoute,
+  options?: { productId?: string; blogSlug?: string | null }
+): string {
+  switch (nextRoute) {
+    case 'home':
+      return '/';
+    case 'shop':
+      return '/shop';
+    case 'product':
+      return options?.productId ? `/product/${encodeURIComponent(options.productId)}` : '/product';
+    case 'cart':
+      return '/cart';
+    case 'checkout':
+      return '/checkout';
+    case 'order-success':
+      return '/order-success';
+    case 'account':
+      return '/account';
+    case 'tracking':
+      return '/tracking';
+    case 'wishlist':
+      return '/wishlist';
+    case 'admin':
+      return '/admin';
+    case 'about':
+      return '/about';
+    case 'contact':
+      return '/contact';
+    case 'privacy-policy':
+      return '/privacy-policy';
+    case 'terms':
+      return '/terms';
+    case 'shipping-and-returns':
+      return '/shipping-and-returns';
+    case 'cookie-policy':
+      return '/cookie-policy';
+    case 'blog':
+      return options?.blogSlug ? `/blog/${encodeURIComponent(options.blogSlug)}` : '/blog';
+    default:
+      return '/';
+  }
+}
+
+const ROUTE_META: Record<AppRoute, { title: string; description: string }> = {
+  home: {
+    title: 'House of Omotuns — Shop Smart, Live Stylish',
+    description:
+      'Shop Smart... Live Stylish... Curated luxury fashion, home & kitchen appliances, beauty & wellness, and baby & kiddies essentials delivered across Nigeria.',
+  },
+  shop: {
+    title: 'Shop All Collections | House of Omotuns',
+    description:
+      'Browse authentic fashion accessories, watches, handbags, eyewear, home & kitchen appliances, beauty essentials, and kiddies wear at House of Omotuns.',
+  },
+  product: {
+    title: 'Product Details | House of Omotuns',
+    description:
+      'View detailed product specifications, verified customer reviews, pricing in Naira, and nationwide Nigeria delivery options at House of Omotuns.',
+  },
+  cart: {
+    title: 'Shopping Bag | House of Omotuns',
+    description: 'Review your selected items and delivery totals before checkout at House of Omotuns.',
+  },
+  checkout: {
+    title: 'Secure Checkout | House of Omotuns',
+    description:
+      'Complete your House of Omotuns order via verified Bank Transfer or free Lagos store pickup.',
+  },
+  'order-success': {
+    title: 'Order Confirmed | House of Omotuns',
+    description: 'Thank you for shopping with House of Omotuns. Track your order status in real time.',
+  },
+  account: {
+    title: 'My Account | House of Omotuns',
+    description: 'Manage your profile, saved delivery details, wishlist, and order history at House of Omotuns.',
+  },
+  tracking: {
+    title: 'Track Your Order | House of Omotuns',
+    description: 'Check real-time order verification, dispatch, and delivery status at House of Omotuns.',
+  },
+  wishlist: {
+    title: 'Saved Wishlist | House of Omotuns',
+    description: 'View your saved favorite items from House of Omotuns.',
+  },
+  admin: {
+    title: 'Store Admin Dashboard | House of Omotuns',
+    description: 'Manage products, orders, customer reviews, and store settings.',
+  },
+  about: {
+    title: 'About Us | House of Omotuns',
+    description:
+      'Learn about House of Omotuns in Ojokoro, Lagos State — our story, curated product standards, and commitment to smart, stylish living across Nigeria.',
+  },
+  contact: {
+    title: 'Contact Us | House of Omotuns',
+    description:
+      'Get in touch with House of Omotuns via contact form, email, WhatsApp (+234 802 666 4757), phone, or visit our Lagos store.',
+  },
+  'privacy-policy': {
+    title: 'Privacy Policy | House of Omotuns',
+    description:
+      'Read how House of Omotuns collects, uses, and protects your data, plus information on cookies and Google AdSense.',
+  },
+  terms: {
+    title: 'Terms & Conditions | House of Omotuns',
+    description:
+      'Review House of Omotuns terms of service covering Naira pricing, bank transfer verification, nationwide shipping, and returns.',
+  },
+  'shipping-and-returns': {
+    title: 'Shipping & Returns | House of Omotuns',
+    description:
+      'Full guide to House of Omotuns Lagos delivery, nationwide interstate waybill fees, free store pickup, and 7-day return policy.',
+  },
+  'cookie-policy': {
+    title: 'Cookie Policy | House of Omotuns',
+    description:
+      'Understand how House of Omotuns and Google AdSense use cookies and browser storage to improve your experience.',
+  },
+  blog: {
+    title: 'Style & Shopping Journal | House of Omotuns',
+    description:
+      'Original fashion styling guides, accessory care tips, Lagos delivery guides, and smart home buying advice from House of Omotuns.',
+  },
+};
+
 export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const initialParams = useMemo(() => {
     if (typeof window === 'undefined') {
-      return { trackCode: '', trackEmail: '' };
+      return { route: 'home' as AppRoute, trackCode: '', trackEmail: '', productId: undefined, blogSlug: null };
     }
-    const params = new URLSearchParams(window.location.search);
-    return {
-      trackCode: (params.get('track') || params.get('order') || '').trim(),
-      trackEmail: (params.get('email') || '').trim(),
-    };
+    return parseLocationState(window.location.pathname, window.location.search);
   }, []);
 
   const [route, setRoute] = useState<AppRoute>(() => {
-    if (initialParams.trackCode) return 'tracking';
+    if (initialParams.trackCode || initialParams.route !== 'home') {
+      return initialParams.route;
+    }
+    if (typeof window !== 'undefined' && window.location.pathname === '/') {
+      return 'home';
+    }
     try {
       const saved = sessionStorage.getItem('hoo_active_route_v1') as AppRoute | null;
-      if (
-        saved &&
-        ['home', 'shop', 'product', 'cart', 'checkout', 'tracking', 'wishlist', 'account', 'admin'].includes(
-          saved
-        )
-      ) {
-        return saved;
-      }
+      if (saved) return saved;
     } catch {
       // ignore storage errors
     }
@@ -314,12 +498,16 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [initialTrackingQuery] = useState(initialParams.trackCode);
   const [initialTrackingEmail] = useState(initialParams.trackEmail);
   const [selectedProductId, setSelectedProductId] = useState<string | null>(() => {
+    if (initialParams.productId) return initialParams.productId;
     try {
       return sessionStorage.getItem('hoo_selected_product_v1') || null;
     } catch {
       return null;
     }
   });
+  const [selectedBlogSlug, setSelectedBlogSlug] = useState<string | null>(
+    () => initialParams.blogSlug ?? null
+  );
   const [selectedCategory, setSelectedCategory] = useState<CategoryName | 'All'>('All');
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -432,7 +620,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [wishlistIds]);
 
   const navigate = useCallback(
-    (nextRoute: AppRoute, options?: { productId?: string; category?: CategoryName | 'All' }) => {
+    (
+      nextRoute: AppRoute,
+      options?: { productId?: string; category?: CategoryName | 'All'; blogSlug?: string | null }
+    ) => {
+      const resolvedProductId = options?.productId ?? selectedProductId ?? undefined;
+      const resolvedBlogSlug =
+        options?.blogSlug !== undefined ? options.blogSlug : nextRoute === 'blog' ? null : selectedBlogSlug;
+
       if (options?.productId !== undefined) {
         setSelectedProductId(options.productId);
         try {
@@ -441,6 +636,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           // ignore
         }
       }
+      if (nextRoute === 'blog') {
+        setSelectedBlogSlug(options?.blogSlug ?? null);
+      } else if (options?.blogSlug !== undefined) {
+        setSelectedBlogSlug(options.blogSlug);
+      }
       if (options?.category !== undefined) setSelectedCategory(options.category);
       setRoute(nextRoute);
       try {
@@ -448,10 +648,54 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       } catch {
         // ignore
       }
+      if (typeof window !== 'undefined') {
+        const nextPath = buildRoutePath(nextRoute, {
+          productId: nextRoute === 'product' ? resolvedProductId : undefined,
+          blogSlug: nextRoute === 'blog' ? resolvedBlogSlug : undefined,
+        });
+        if (window.location.pathname !== nextPath) {
+          window.history.pushState({}, '', nextPath);
+        }
+      }
       window.scrollTo({ top: 0, behavior: 'auto' });
     },
-    []
+    [selectedBlogSlug, selectedProductId]
   );
+
+  // Sync browser Back/Forward navigation with app route state
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handlePopState = () => {
+      const parsed = parseLocationState(window.location.pathname, window.location.search);
+      setRoute(parsed.route);
+      if (parsed.productId !== undefined) {
+        setSelectedProductId(parsed.productId);
+      }
+      setSelectedBlogSlug(parsed.blogSlug ?? null);
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  // Update <title> and <meta name="description"> dynamically for every route
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const meta = ROUTE_META[route] || ROUTE_META.home;
+    document.title = meta.title;
+    const descEl = document.querySelector('meta[name="description"]');
+    if (descEl) {
+      descEl.setAttribute('content', meta.description);
+    }
+    const ogTitle = document.querySelector('meta[property="og:title"]');
+    if (ogTitle) {
+      ogTitle.setAttribute('content', meta.title);
+    }
+    const ogDesc = document.querySelector('meta[property="og:description"]');
+    if (ogDesc) {
+      ogDesc.setAttribute('content', meta.description);
+    }
+  }, [route]);
 
   // Auth listener & user profile sync
   useEffect(() => {
@@ -2765,6 +3009,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const value: StoreContextValue = {
     route,
     selectedProductId,
+    selectedBlogSlug,
     selectedCategory,
     searchQuery,
     navigate,

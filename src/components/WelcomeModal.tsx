@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Volume2, X } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
+import { BRAND_ASSETS, resolveBrandAssetUrl } from '../data/brandAssets';
 import { BRAND_LOGO_URL, CategoryName } from '../types';
 
 const WELCOME_SESSION_KEY = 'hoo_welcome_popup_shown_v1';
@@ -18,37 +19,37 @@ interface ShowcaseCategoryItem {
 const WHAT_WE_SELL_ITEMS: ShowcaseCategoryItem[] = [
   {
     label: 'Dresses',
-    image: '/src/assets/images/prod_silk_wrap_dress_1795724915458.jpg',
+    image: BRAND_ASSETS.prodSilkWrapDress,
     category: 'Fashion & Accessories',
     searchHint: 'Dress',
   },
   {
     label: 'Bags',
-    image: '/src/assets/images/prod_structured_handbag_1795724917148.jpg',
+    image: BRAND_ASSETS.prodStructuredHandbag,
     category: 'Fashion & Accessories',
     searchHint: 'Bag',
   },
   {
     label: 'Shoes',
-    image: '/src/assets/images/prod_strappy_heels_1795724917957.jpg',
+    image: BRAND_ASSETS.prodStrappyHeels,
     category: 'Fashion & Accessories',
     searchHint: 'Heels',
   },
   {
     label: 'Wristwatches',
-    image: '/src/assets/images/prod_rosegold_watch_1795724918712.jpg',
+    image: BRAND_ASSETS.prodRosegoldWatch,
     category: 'Fashion & Accessories',
     searchHint: 'Watch',
   },
   {
     label: 'Accessories',
-    image: '/src/assets/images/prod_cateye_sunglasses_1795724915981.jpg',
+    image: BRAND_ASSETS.prodCateyeSunglasses,
     category: 'Fashion & Accessories',
     searchHint: '',
   },
   {
     label: 'Kids & Fashion',
-    image: '/src/assets/images/prod_kiddies_outfit_1795724947997.jpg',
+    image: BRAND_ASSETS.prodKiddiesOutfit,
     category: 'Baby & Kiddies',
     searchHint: '',
   },
@@ -217,8 +218,9 @@ export const WelcomeModal: React.FC = () => {
 
   if (!isVisible) return null;
 
-  const mainFashionImage =
-    banner.image || '/src/assets/images/hero_fashion_editorial_1795724914577.jpg';
+  const mainFashionImage = resolveBrandAssetUrl(
+    banner.image || BRAND_ASSETS.heroFashionEditorial
+  );
 
   return (
     <div
@@ -249,7 +251,7 @@ export const WelcomeModal: React.FC = () => {
             alt="House of Omotuns Logo"
             referrerPolicy="no-referrer"
             onError={(e) => {
-              e.currentTarget.src = '/src/assets/images/logo_light_pink_1795728688180.jpg';
+              e.currentTarget.src = BRAND_ASSETS.logoLightPink;
             }}
             className="w-16 h-16 sm:w-20 sm:h-20 rounded-full object-contain bg-[#0A0A0A] ring-2 ring-[#D4AF37] mx-auto shadow-md"
           />
@@ -265,7 +267,7 @@ export const WelcomeModal: React.FC = () => {
             alt="House of Omotuns Classy Fashion Collection"
             referrerPolicy="no-referrer"
             onError={(e) => {
-              e.currentTarget.src = '/src/assets/images/prod_pink_blazer_set_1795724914660.jpg';
+              e.currentTarget.src = BRAND_ASSETS.prodPinkBlazerSet;
             }}
             className="w-full h-full object-cover object-center"
           />

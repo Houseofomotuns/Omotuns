@@ -3,6 +3,7 @@ import { Heart, ShoppingBag, Star, Trash2 } from 'lucide-react';
 import { BRAND_LOGO_URL, Product } from '../types';
 import { useStore } from '../context/StoreContext';
 import { calcDiscountPercent, formatNaira } from '../utils/format';
+import { getFullProductDescription, getReliableProductImage } from '../utils/productCopy';
 import {
   getColorVariants,
   getProductTotalStock,
@@ -66,6 +67,9 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
     void toggleWishlist(product.id);
   };
 
+  const primaryImage = getReliableProductImage(product);
+  const richDescription = getFullProductDescription(product);
+
   return (
     <article
       role="button"
@@ -81,9 +85,9 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
     >
       {/* Image Canvas */}
       <div className="relative aspect-[4/3] bg-[#FFF1F2]/70 overflow-hidden">
-        {!imgError && product.images[0] ? (
+        {!imgError && primaryImage ? (
           <img
-            src={product.images[0]}
+            src={primaryImage}
             alt={product.name}
             referrerPolicy="no-referrer"
             onError={() => setImgError(true)}
@@ -139,6 +143,9 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
           <h3 className="mt-1.5 text-sm sm:text-base font-semibold text-[#0A0A0A] line-clamp-2 leading-snug group-hover:text-[#EC4899] transition-colors">
             {product.name}
           </h3>
+          <p className="mt-1 text-xs text-zinc-500 line-clamp-2 leading-relaxed">
+            {richDescription}
+          </p>
 
           {variants.length > 0 && (
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
