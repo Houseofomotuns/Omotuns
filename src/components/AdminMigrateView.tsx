@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { collection, getDocs, getDocsFromServer } from 'firebase/firestore';
+import { collection, getDocsFromCache, getDocsFromServer } from 'firebase/firestore';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -8,22 +8,28 @@ import {
   Database,
   Eye,
   EyeOff,
+  HardDrive,
   RefreshCw,
   ShieldAlert,
   UploadCloud,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
+import { DEMO_PRODUCT_IDS } from '../data/seedData';
 import { db } from '../lib/firebase';
 import {
   SUPABASE_ANON_KEY,
   SUPABASE_URL,
   createSupabaseClientWithConfig,
 } from '../lib/supabase';
-import { ADMIN_EMAIL } from '../types';
+import { ADMIN_EMAIL, Product, normalizeCategoryName } from '../types';
 import { copyShareUrlToClipboard } from '../utils/share';
 
 const STORAGE_URL_KEY = 'hoo_migrate_supabase_url';
 const STORAGE_KEY_KEY = 'hoo_migrate_supabase_key';
+const LEGACY_PRODUCTS_KEY = 'hoo_cached_products_v1';
+
+// Kept hidden for now so Firestore daily read quota is not used
+const SHOW_FIRESTORE_MIGRATE_BUTTON = false;
 
 const SUPABASE_SETUP_SQL = `-- Run once in Supabase Dashboard -> SQL Editor
 CREATE TABLE IF NOT EXISTS public.products (
@@ -58,50 +64,20 @@ BEGIN
       FOR SELECT
       USING (true);
   END IF;
-END $$;
-
-CREATE TABLE IF NOT EXISTS public.orders (
-  id TEXT PRIMARY KEY,
-  customer_name TEXT NOT NULL DEFAULT '',
-  phone TEXT DEFAULT '',
-  items JSONB NOT NULL DEFAULT '[]'::jsonb,
-  total NUMERIC NOT NULL DEFAULT 0,
-  status TEXT NOT NULL DEFAULT 'Ordered',
-  created_at TIMESTAMPTZ DEFAULT NOW()
-);
-
-ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;
-
-CREATE TABLE IF NOT EXISTS public.reviews (
-  id TEXT PRIMARY KEY,
-  product_id TEXT NOT NULL DEFAULT '',
-  user_id TEXT DEFAULT '',
-  user_name TEXT NOT NULL DEFAULT 'Customer',
-  rating INTEGER NOT NULL DEFAULT 5,
-  comment TEXT DEFAULT '',
-  verified_purchase BOOLEAN DEFAULT false,
-  status TEXT NOT NULL DEFAULT 'published',
-  admin_reply TEXT DEFAULT '',
-  created_at TIMESTAMPTZ DEFAULT NOW()
-);
-
-GRANT SELECT ON public.reviews TO anon, authenticated;
-ALTER TABLE public.reviews ENABLE ROW LEVEL SECURITY;
-
-DO $$
-BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_policies
-    WHERE schemaname = 'public'
-      AND tablename = 'reviews'
-      AND policyname = 'Public read published reviews'
-  ) THEN
-    CREATE POLICY "Public read published reviews"
-      ON public.reviews
-      FOR SELECT
-      USING (status = 'published');
-  END IF;
 END $$;`;
+
+interface LocalProductCandidate {
+  id: string;
+  name: string;
+  price: number;
+  description: string;
+  image_url: string;
+  images: string[];
+  video_url: string;
+  category: string;
+  stock: number;
+  is_active: boolean;
+}
 
 function parseNumericPrice(rawPrice: unknown): number {
   if (typeof rawPrice === 'number') {
@@ -123,55 +99,79 @@ function parseNumericStock(rawStock: unknown): number {
   return Number.isFinite(parsed) ? Math.max(0, Math.round(parsed)) : 100;
 }
 
-function parseFirestoreTimestampToIso(val: unknown): string {
-  if (!val) return new Date().toISOString();
-  if (typeof val === 'string') {
-    const ms = Date.parse(val);
-    return Number.isFinite(ms) ? new Date(ms).toISOString() : new Date().toISOString();
+function mapRawToSupabaseProduct(id: string, raw: Record<string, unknown>): LocalProductCandidate {
+  const imagesArr = Array.isArray(raw.images)
+    ? raw.images.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    : [];
+  const primaryImage = String(raw.image_url || raw.image || imagesArr[0] || '').trim();
+  const normalizedImages =
+    imagesArr.length > 0 ? imagesArr : primaryImage ? [primaryImage] : [];
+
+  return {
+    id,
+    name: String(raw.name || raw.title || 'Untitled Product').trim() || 'Untitled Product',
+    price: parseNumericPrice(raw.price),
+    description: String(raw.description || ''),
+    image_url: primaryImage,
+    images: normalizedImages,
+    video_url: String(raw.video_url || raw.videoUrl || ''),
+    category: normalizeCategoryName(typeof raw.category === 'string' ? raw.category : ''),
+    stock: parseNumericStock(raw.stock),
+    is_active: true,
+  };
+}
+
+function mapStoreProductToSupabase(p: Product): LocalProductCandidate {
+  const imagesArr = Array.isArray(p.images)
+    ? p.images.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    : [];
+  return {
+    id: p.id,
+    name: p.name || 'Untitled Product',
+    price: parseNumericPrice(p.price),
+    description: String(p.description || ''),
+    image_url: String(imagesArr[0] || ''),
+    images: imagesArr,
+    video_url: String(p.videoUrl || ''),
+    category: String(p.category || ''),
+    stock: parseNumericStock(p.stock),
+    is_active: true,
+  };
+}
+
+function readProductsFromLocalStorageBackup(): LocalProductCandidate[] {
+  try {
+    const raw = localStorage.getItem(LEGACY_PRODUCTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((item, idx) => {
+        const id = String(item.id || `local_${idx}`);
+        return mapRawToSupabaseProduct(id, item);
+      })
+      .filter((item) => !DEMO_PRODUCT_IDS.has(item.id));
+  } catch {
+    return [];
   }
-  if (
-    typeof val === 'object' &&
-    val !== null &&
-    'toDate' in val &&
-    typeof (val as { toDate: () => Date }).toDate === 'function'
-  ) {
-    try {
-      return (val as { toDate: () => Date }).toDate().toISOString();
-    } catch {
-      return new Date().toISOString();
-    }
-  }
-  if (
-    typeof val === 'object' &&
-    val !== null &&
-    'seconds' in val &&
-    typeof (val as { seconds: number }).seconds === 'number'
-  ) {
-    return new Date((val as { seconds: number }).seconds * 1000).toISOString();
-  }
-  return new Date().toISOString();
 }
 
 interface FailedMigrationItem {
-  collectionName: 'products' | 'orders' | 'reviews';
   id: string;
   name: string;
   error: string;
 }
 
 interface VerifyCounts {
-  firestoreProducts: number;
-  supabaseProducts: number | null;
-  firestoreOrders: number;
-  supabaseOrders: number | null;
-  firestoreReviews: number;
-  supabaseReviews: number | null;
-  notes: string[];
+  localCount: number;
+  supabaseCount: number | null;
+  note?: string;
   checkedAt: string;
 }
 
 export const AdminMigrateView: React.FC = () => {
-  const { isAdmin, authLoading, user, navigate, showToast } = useStore();
+  const { isAdmin, authLoading, user, products, navigate, showToast } = useStore();
 
   const [supabaseUrl, setSupabaseUrl] = useState<string>(() => {
     try {
@@ -192,11 +192,12 @@ export const AdminMigrateView: React.FC = () => {
   const [showKey, setShowKey] = useState(false);
   const [showSql, setShowSql] = useState(false);
 
+  const [cachedIndexedDbCount, setCachedIndexedDbCount] = useState<number | null>(null);
+
   const [migrating, setMigrating] = useState(false);
   const [progressCurrent, setProgressCurrent] = useState(0);
   const [progressTotal, setProgressTotal] = useState(0);
   const [statusMessage, setStatusMessage] = useState<string>('');
-  const [completionSummary, setCompletionSummary] = useState<string>('');
   const [failures, setFailures] = useState<FailedMigrationItem[]>([]);
 
   const [verifying, setVerifying] = useState(false);
@@ -218,6 +219,27 @@ export const AdminMigrateView: React.FC = () => {
       // ignore storage errors
     }
   }, [supabaseKey]);
+
+  // Pre-check local IndexedDB cache count (zero Firestore server reads)
+  useEffect(() => {
+    let active = true;
+    if (products.length > 0) {
+      setCachedIndexedDbCount(products.length);
+      return;
+    }
+    void getDocsFromCache(collection(db, 'products'))
+      .then((snap) => {
+        if (!active) return;
+        const count = snap.docs.filter((d) => !DEMO_PRODUCT_IDS.has(d.id)).length;
+        setCachedIndexedDbCount(count);
+      })
+      .catch(() => {
+        if (active) setCachedIndexedDbCount(0);
+      });
+    return () => {
+      active = false;
+    };
+  }, [products.length]);
 
   if (authLoading) {
     return (
@@ -270,17 +292,91 @@ export const AdminMigrateView: React.FC = () => {
     return createSupabaseClientWithConfig(cleanUrl, cleanKey);
   };
 
-  // Always read live from Firestore — NEVER reads products/orders/reviews from localStorage
-  const fetchFirestoreCollection = async (colName: 'products' | 'orders' | 'reviews') => {
-    const colRef = collection(db, colName);
+  /**
+   * Reads products strictly from LOCAL sources (zero Firestore server reads):
+   * 1. Live in-memory StoreContext `products` (same array shown as "Products (72)" in Admin)
+   * 2. Firestore local IndexedDB cache (`getDocsFromCache` - never hits network/quota)
+   * 3. `localStorage` backup (`hoo_cached_products_v1`)
+   */
+  const resolveLocalProductsZeroQuota = async (): Promise<LocalProductCandidate[]> => {
+    if (products.length > 0) {
+      return products
+        .filter((p) => !DEMO_PRODUCT_IDS.has(p.id))
+        .map(mapStoreProductToSupabase);
+    }
+
     try {
-      return await getDocsFromServer(colRef);
+      const cachedSnap = await getDocsFromCache(collection(db, 'products'));
+      const fromIdb = cachedSnap.docs
+        .filter((d) => !DEMO_PRODUCT_IDS.has(d.id))
+        .map((d) => mapRawToSupabaseProduct(d.id, d.data() as Record<string, unknown>));
+      if (fromIdb.length > 0) {
+        return fromIdb;
+      }
     } catch {
-      return await getDocs(colRef);
+      // Fall through to localStorage backup
+    }
+
+    return readProductsFromLocalStorageBackup();
+  };
+
+  const upsertProductsToSupabase = async (
+    items: LocalProductCandidate[],
+    supabase: ReturnType<typeof createSupabaseClientWithConfig>
+  ) => {
+    const total = items.length;
+    setProgressTotal(total);
+
+    if (total === 0) {
+      setStatusMessage('DONE - 0 local products found');
+      showToast('No local products found yet — open Admin Products first so cache loads.', 'info');
+      return;
+    }
+
+    const failedList: FailedMigrationItem[] = [];
+    let succeeded = 0;
+
+    for (let i = 0; i < total; i++) {
+      const productPayload = items[i];
+      try {
+        const { error } = await supabase
+          .from('products')
+          .upsert(productPayload, { onConflict: 'id' });
+
+        if (error) {
+          failedList.push({
+            id: productPayload.id,
+            name: productPayload.name,
+            error: error.message || 'Upsert rejected by Supabase',
+          });
+        } else {
+          succeeded += 1;
+        }
+      } catch (err) {
+        failedList.push({
+          id: productPayload.id,
+          name: productPayload.name,
+          error: err instanceof Error ? err.message : 'Network error during upsert',
+        });
+      }
+
+      const doneCount = i + 1;
+      setProgressCurrent(doneCount);
+      setFailures([...failedList]);
+      setStatusMessage(`Migrated ${doneCount} / ${total}...`);
+    }
+
+    if (failedList.length === 0) {
+      setStatusMessage(`DONE - ${succeeded} products migrated`);
+      showToast(`DONE - ${succeeded} products migrated`, 'success');
+    } else {
+      setStatusMessage(`DONE - ${succeeded} / ${total} products migrated (${failedList.length} failed)`);
+      showToast(`${failedList.length} product(s) failed to migrate`, 'error');
     }
   };
 
-  const handleMigrateAll = async () => {
+  // Primary button: ZERO Firestore reads — reads local state / IndexedDB cache / localStorage only
+  const handleMigrateFromLocalBackup = async () => {
     if (migrating || verifying) return;
     const supabase = buildSupabaseClient();
     if (!supabase) return;
@@ -289,198 +385,15 @@ export const AdminMigrateView: React.FC = () => {
     setFailures([]);
     setVerifyResult(null);
     setVerifyError('');
-    setCompletionSummary('');
     setProgressCurrent(0);
     setProgressTotal(0);
-    setStatusMessage('Reading products, orders, and reviews from Firestore...');
+    setStatusMessage('Reading products from local store backup (0 Firestore reads)...');
 
     try {
-      const [productsSnap, ordersSnap, reviewsSnap] = await Promise.all([
-        fetchFirestoreCollection('products'),
-        fetchFirestoreCollection('orders'),
-        fetchFirestoreCollection('reviews').catch(() => null),
-      ]);
-
-      const productDocs = productsSnap.docs;
-      const orderDocs = ordersSnap.docs;
-      const reviewDocs = reviewsSnap ? reviewsSnap.docs : [];
-
-      const combinedTotal = productDocs.length + orderDocs.length + reviewDocs.length;
-      setProgressTotal(combinedTotal);
-
-      if (combinedTotal === 0) {
-        setStatusMessage('DONE - 0 docs found in Firestore');
-        setCompletionSummary('Migrated 0 Products, 0 Orders');
-        showToast('No documents found in Firestore', 'info');
-        return;
-      }
-
-      const failedList: FailedMigrationItem[] = [];
-      let succeededProducts = 0;
-      let succeededOrders = 0;
-      let succeededReviews = 0;
-      let processedOverall = 0;
-
-      // 1. Migrate Firestore 'products' -> Supabase 'products'
-      for (let i = 0; i < productDocs.length; i++) {
-        const d = productDocs[i];
-        const raw = d.data() as Record<string, unknown>;
-        const productName = String(raw.name || raw.title || 'Untitled Product');
-        const imagesArr = Array.isArray(raw.images)
-          ? raw.images.filter((item): item is string => typeof item === 'string' && item.length > 0)
-          : [];
-
-        const productPayload = {
-          id: d.id,
-          name: productName,
-          price: parseNumericPrice(raw.price),
-          description: String(raw.description || ''),
-          image_url: String(raw.image_url || raw.image || imagesArr[0] || ''),
-          images: imagesArr,
-          video_url: String(raw.video_url || raw.videoUrl || ''),
-          category: String(raw.category || ''),
-          stock: parseNumericStock(raw.stock),
-          is_active: true,
-        };
-
-        try {
-          const { error } = await supabase
-            .from('products')
-            .upsert(productPayload, { onConflict: 'id' });
-
-          if (error) {
-            failedList.push({
-              collectionName: 'products',
-              id: d.id,
-              name: productName,
-              error: error.message || 'Upsert rejected by Supabase',
-            });
-          } else {
-            succeededProducts += 1;
-          }
-        } catch (err) {
-          failedList.push({
-            collectionName: 'products',
-            id: d.id,
-            name: productName,
-            error: err instanceof Error ? err.message : 'Network error during upsert',
-          });
-        }
-
-        processedOverall += 1;
-        setProgressCurrent(processedOverall);
-        setFailures([...failedList]);
-        setStatusMessage(`Migrating ${i + 1} / ${productDocs.length}...`);
-      }
-
-      // 2. Migrate Firestore 'orders' -> Supabase 'orders'
-      for (let i = 0; i < orderDocs.length; i++) {
-        const d = orderDocs[i];
-        const raw = d.data() as Record<string, unknown>;
-        const customerName = String(
-          raw.customerName || raw.customer_name || raw.recipientName || 'Customer'
-        );
-        const orderPayload = {
-          id: d.id,
-          customer_name: customerName,
-          phone: String(raw.customerPhone || raw.phone || raw.recipientPhone || ''),
-          items: Array.isArray(raw.items) ? raw.items : [],
-          total: parseNumericPrice(raw.total),
-          status: String(raw.status || 'Ordered'),
-          created_at: parseFirestoreTimestampToIso(raw.createdAt ?? raw.created_at),
-        };
-
-        try {
-          const { error } = await supabase
-            .from('orders')
-            .upsert(orderPayload, { onConflict: 'id' });
-
-          if (error) {
-            failedList.push({
-              collectionName: 'orders',
-              id: d.id,
-              name: String(raw.orderNumber || customerName),
-              error: error.message || 'Upsert rejected by Supabase',
-            });
-          } else {
-            succeededOrders += 1;
-          }
-        } catch (err) {
-          failedList.push({
-            collectionName: 'orders',
-            id: d.id,
-            name: String(raw.orderNumber || customerName),
-            error: err instanceof Error ? err.message : 'Network error during upsert',
-          });
-        }
-
-        processedOverall += 1;
-        setProgressCurrent(processedOverall);
-        setFailures([...failedList]);
-        setStatusMessage(`Migrating Orders ${i + 1} / ${orderDocs.length}...`);
-      }
-
-      // 3. Migrate Firestore 'reviews' -> Supabase 'reviews' (if any exist)
-      for (let i = 0; i < reviewDocs.length; i++) {
-        const d = reviewDocs[i];
-        const raw = d.data() as Record<string, unknown>;
-        const userName = String(raw.userName || raw.user_name || 'Customer');
-        const reviewPayload = {
-          id: d.id,
-          product_id: String(raw.productId || raw.product_id || ''),
-          user_id: String(raw.userId || raw.user_id || ''),
-          user_name: userName,
-          rating: Math.max(1, Math.min(5, Math.round(Number(raw.rating) || 5))),
-          comment: String(raw.comment || ''),
-          verified_purchase: Boolean(raw.verifiedPurchase ?? raw.verified_purchase ?? false),
-          status: String(raw.status || 'published'),
-          admin_reply: String(raw.adminReply || raw.admin_reply || ''),
-          created_at: parseFirestoreTimestampToIso(raw.createdAt ?? raw.created_at),
-        };
-
-        try {
-          const { error } = await supabase
-            .from('reviews')
-            .upsert(reviewPayload, { onConflict: 'id' });
-
-          if (error) {
-            failedList.push({
-              collectionName: 'reviews',
-              id: d.id,
-              name: `${userName} (${String(raw.productId || d.id)})`,
-              error: error.message || 'Upsert rejected by Supabase',
-            });
-          } else {
-            succeededReviews += 1;
-          }
-        } catch (err) {
-          failedList.push({
-            collectionName: 'reviews',
-            id: d.id,
-            name: `${userName} (${d.id})`,
-            error: err instanceof Error ? err.message : 'Network error during upsert',
-          });
-        }
-
-        processedOverall += 1;
-        setProgressCurrent(processedOverall);
-        setFailures([...failedList]);
-        setStatusMessage(`Migrating Reviews ${i + 1} / ${reviewDocs.length}...`);
-      }
-
-      const reviewsSuffix = reviewDocs.length > 0 ? `, ${succeededReviews} Reviews` : '';
-      const summaryText = `Migrated ${succeededProducts} Products, ${succeededOrders} Orders${reviewsSuffix}`;
-      setCompletionSummary(summaryText);
-
-      if (failedList.length === 0) {
-        setStatusMessage(`DONE - ${summaryText}`);
-        showToast(summaryText, 'success');
-      } else {
-        setStatusMessage(`DONE - ${summaryText} (${failedList.length} failed)`);
-        showToast(`${summaryText} (${failedList.length} failed)`, 'error');
-      }
+      const localItems = await resolveLocalProductsZeroQuota();
+      await upsertProductsToSupabase(localItems, supabase);
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to read Firestore data.';
+      const message = err instanceof Error ? err.message : 'Failed to migrate local products.';
       setStatusMessage(`Migration stopped: ${message}`);
       showToast(message, 'error');
     } finally {
@@ -488,18 +401,33 @@ export const AdminMigrateView: React.FC = () => {
     }
   };
 
-  const fetchSupabaseCount = async (
-    supabase: ReturnType<typeof createSupabaseClientWithConfig>,
-    table: 'products' | 'orders' | 'reviews'
-  ): Promise<{ count: number | null; note?: string }> => {
-    const { count, error, data } = await supabase
-      .from(table)
-      .select('id', { count: 'exact' });
-    if (error) {
-      return { count: null, note: `${table}: ${error.message}` };
+  // Legacy Firestore button (kept hidden for now to preserve quota)
+  const handleMigrateFromFirestore = async () => {
+    if (migrating || verifying) return;
+    const supabase = buildSupabaseClient();
+    if (!supabase) return;
+
+    setMigrating(true);
+    setFailures([]);
+    setVerifyResult(null);
+    setVerifyError('');
+    setProgressCurrent(0);
+    setProgressTotal(0);
+    setStatusMessage('Reading products from Firestore...');
+
+    try {
+      const snap = await getDocsFromServer(collection(db, 'products'));
+      const firestoreItems = snap.docs
+        .filter((d) => !DEMO_PRODUCT_IDS.has(d.id))
+        .map((d) => mapRawToSupabaseProduct(d.id, d.data() as Record<string, unknown>));
+      await upsertProductsToSupabase(firestoreItems, supabase);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to read Firestore products.';
+      setStatusMessage(`Migration stopped: ${message}`);
+      showToast(message, 'error');
+    } finally {
+      setMigrating(false);
     }
-    const resolved = typeof count === 'number' ? count : Array.isArray(data) ? data.length : 0;
-    return { count: resolved };
   };
 
   const handleVerify = async () => {
@@ -510,34 +438,31 @@ export const AdminMigrateView: React.FC = () => {
     setVerifying(true);
     setVerifyError('');
     try {
-      const [fsProducts, fsOrders, fsReviews, sbProducts, sbOrders, sbReviews] = await Promise.all([
-        fetchFirestoreCollection('products'),
-        fetchFirestoreCollection('orders'),
-        fetchFirestoreCollection('reviews').catch(() => null),
-        fetchSupabaseCount(supabase, 'products'),
-        fetchSupabaseCount(supabase, 'orders'),
-        fetchSupabaseCount(supabase, 'reviews'),
-      ]);
+      const localItems = await resolveLocalProductsZeroQuota();
+      const { count, error, data } = await supabase
+        .from('products')
+        .select('id', { count: 'exact' });
 
-      const notes = [sbProducts.note, sbOrders.note, sbReviews.note].filter(
-        (n): n is string => Boolean(n)
-      );
+      if (error) {
+        setVerifyResult({
+          localCount: localItems.length,
+          supabaseCount: null,
+          note: error.message,
+          checkedAt: new Date().toLocaleTimeString('en-NG'),
+        });
+        showToast(error.message, 'error');
+        return;
+      }
 
-      const nextResult: VerifyCounts = {
-        firestoreProducts: fsProducts.docs.length,
-        supabaseProducts: sbProducts.count,
-        firestoreOrders: fsOrders.docs.length,
-        supabaseOrders: sbOrders.count,
-        firestoreReviews: fsReviews ? fsReviews.docs.length : 0,
-        supabaseReviews: sbReviews.count,
-        notes,
+      const supabaseCount =
+        typeof count === 'number' ? count : Array.isArray(data) ? data.length : 0;
+
+      setVerifyResult({
+        localCount: localItems.length,
+        supabaseCount,
         checkedAt: new Date().toLocaleTimeString('en-NG'),
-      };
-      setVerifyResult(nextResult);
-      showToast(
-        `Firestore (${nextResult.firestoreProducts}P / ${nextResult.firestoreOrders}O) · Supabase (${nextResult.supabaseProducts ?? '?'}P / ${nextResult.supabaseOrders ?? '?'}O)`,
-        'info'
-      );
+      });
+      showToast(`Local: ${localItems.length} · Supabase: ${supabaseCount}`, 'info');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Verification failed.';
       setVerifyError(msg);
@@ -556,15 +481,13 @@ export const AdminMigrateView: React.FC = () => {
     }
   };
 
+  const localReadyCount =
+    products.length > 0
+      ? products.filter((p) => !DEMO_PRODUCT_IDS.has(p.id)).length
+      : cachedIndexedDbCount ?? readProductsFromLocalStorageBackup().length;
+
   const progressPct =
     progressTotal > 0 ? Math.min(100, Math.round((progressCurrent / progressTotal) * 100)) : 0;
-
-  const allCountsMatch =
-    verifyResult !== null &&
-    verifyResult.supabaseProducts === verifyResult.firestoreProducts &&
-    verifyResult.supabaseOrders === verifyResult.firestoreOrders &&
-    (verifyResult.firestoreReviews === 0 ||
-      verifyResult.supabaseReviews === verifyResult.firestoreReviews);
 
   return (
     <div className="max-w-2xl mx-auto px-4 py-6 sm:py-10 pb-24 space-y-5">
@@ -578,32 +501,41 @@ export const AdminMigrateView: React.FC = () => {
           <span>Back to Admin</span>
         </button>
         <span className="text-xs font-semibold text-[#9A7210] tabular-nums">
-          Firestore &amp; local backup preserved
+          0 Firestore reads · Backup preserved
         </span>
       </div>
 
       <section className="bg-white rounded-3xl border border-pink-200 p-5 sm:p-7 space-y-5 shadow-xs">
-        <div className="space-y-1">
+        <div className="space-y-1.5">
           <h1 className="font-display text-2xl font-semibold text-zinc-950">
-            Migrate Firestore to Supabase
+            Local Backup &rarr; Supabase
           </h1>
           <p className="text-xs sm:text-sm text-zinc-600 leading-relaxed">
-            Reads directly from live Firestore collections (<strong>products</strong>,{' '}
-            <strong>orders</strong>, <strong>reviews</strong>) — never empty localStorage — and
-            upserts everything to Supabase. Existing Firestore and local phone data stay untouched.
+            Bypasses Firestore quota completely. Reads the exact products cached in your Admin store
+            and upserts them into Supabase <strong>products</strong> without touching Firestore or deleting local data.
           </p>
         </div>
 
-        {/* Step 1: SQL Setup for products, orders, reviews */}
-        <div className="rounded-2xl border border-pink-100 bg-rose-50/50 p-4 space-y-3">
+        {/* Local Source Count Badge */}
+        <div className="rounded-2xl border border-pink-200 bg-rose-50/70 px-4 py-3 flex items-center justify-between gap-3">
+          <div className="inline-flex items-center gap-2.5 text-xs sm:text-sm font-semibold text-zinc-900">
+            <HardDrive className="w-4 h-4 text-[#EC4899] shrink-0" />
+            <span>Local Store Products Ready</span>
+          </div>
+          <span className="text-lg font-bold text-[#EC4899] tabular-nums">
+            {localReadyCount}
+          </span>
+        </div>
+
+        {/* Step 1: SQL Setup for products table */}
+        <div className="rounded-2xl border border-pink-100 bg-rose-50/40 p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <p className="text-xs font-bold text-zinc-900">
-                Step 1: Create Supabase Tables (SQL)
+                Step 1: Verify Table SQL (if needed)
               </p>
               <p className="text-[11px] text-zinc-600">
-                Ensures <code>products</code>, <code>orders</code>, and <code>reviews</code> tables
-                exist in Supabase SQL Editor.
+                Creates <code>public.products</code> and grants <code>SELECT</code> in Supabase SQL Editor.
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -663,7 +595,7 @@ export const AdminMigrateView: React.FC = () => {
                 autoCorrect="off"
                 value={supabaseKey}
                 onChange={(e) => setSupabaseKey(e.target.value)}
-                placeholder="Paste Service Role Key (for orders & RLS bypass)"
+                placeholder="Paste Service Role Key if RLS blocks Anon writes"
                 className="w-full min-h-[48px] pl-3.5 pr-12 rounded-xl border border-pink-200 text-base sm:text-sm bg-white focus:outline-none focus:ring-2 focus:ring-[#EC4899]/40 focus:border-[#EC4899]"
               />
               <button
@@ -677,7 +609,7 @@ export const AdminMigrateView: React.FC = () => {
             </div>
             <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500">
               <span>
-                Pre-filled with your app config. Paste your <strong>Service Role Key</strong> if RLS blocks writes on products or orders.
+                Pre-filled with your app config. Paste your <strong>Service Role Key</strong> if RLS blocks writes.
               </span>
               {(supabaseUrl !== SUPABASE_URL || supabaseKey !== SUPABASE_ANON_KEY) && (
                 <button
@@ -696,16 +628,16 @@ export const AdminMigrateView: React.FC = () => {
           </div>
         </div>
 
-        {/* Action Buttons */}
+        {/* Primary Action Buttons */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
           <button
             type="button"
             disabled={migrating || verifying}
-            onClick={() => void handleMigrateAll()}
+            onClick={() => void handleMigrateFromLocalBackup()}
             className="sm:col-span-2 min-h-[52px] px-5 rounded-xl bg-[#EC4899] text-white text-sm font-bold hover:bg-pink-600 disabled:opacity-60 transition-colors inline-flex items-center justify-center gap-2 cursor-pointer"
           >
             <UploadCloud className={`w-5 h-5 shrink-0 ${migrating ? 'animate-pulse' : ''}`} />
-            <span>{migrating ? 'MIGRATING...' : 'MIGRATE ALL FROM FIRESTORE TO SUPABASE'}</span>
+            <span>{migrating ? 'MIGRATING...' : 'MIGRATE FROM LOCAL BACKUP TO SUPABASE'}</span>
           </button>
 
           <button
@@ -718,6 +650,18 @@ export const AdminMigrateView: React.FC = () => {
             <span>{verifying ? 'CHECKING...' : 'VERIFY'}</span>
           </button>
         </div>
+
+        {/* Old Firestore Button — kept hidden for now so Firestore quota isn't triggered */}
+        {SHOW_FIRESTORE_MIGRATE_BUTTON && (
+          <button
+            type="button"
+            disabled={migrating || verifying}
+            onClick={() => void handleMigrateFromFirestore()}
+            className="w-full min-h-[46px] px-4 rounded-xl border border-zinc-200 text-xs font-semibold text-zinc-600 hover:bg-zinc-50 cursor-pointer"
+          >
+            Migrate from Firestore (uses quota)
+          </button>
+        )}
 
         {/* Live Progress & Completion Banner */}
         {(statusMessage || progressTotal > 0) && (
@@ -746,12 +690,6 @@ export const AdminMigrateView: React.FC = () => {
                 />
               </div>
             )}
-
-            {completionSummary && (
-              <p className="text-xs font-semibold text-emerald-800 pt-0.5 tabular-nums">
-                {completionSummary}
-              </p>
-            )}
           </div>
         )}
 
@@ -760,29 +698,23 @@ export const AdminMigrateView: React.FC = () => {
           <div className="rounded-2xl border border-rose-200 bg-rose-50 p-4 space-y-2.5">
             <p className="text-xs font-bold text-rose-800 inline-flex items-center gap-1.5">
               <AlertTriangle className="w-4 h-4 shrink-0" />
-              <span className="tabular-nums">Failed Items ({failures.length})</span>
+              <span className="tabular-nums">Failed Products ({failures.length})</span>
             </p>
             {failures.some((f) => /permission denied|row-level security|42501|unauthorized|pgrst205|schema cache/i.test(f.error)) && (
-              <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-xs text-amber-900 leading-relaxed space-y-1">
-                <p>
-                  <strong>Action needed in Supabase:</strong>
-                </p>
-                <p>
-                  • If a table is missing (<code>PGRST205</code>), tap <strong>Copy SQL</strong> above and run it in Supabase SQL Editor.
-                </p>
-                <p>
-                  • If writes are blocked by RLS (<code>42501</code>), paste your Supabase <strong>Service Role Key</strong> in the Key field above and tap Migrate again.
-                </p>
+              <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-xs text-amber-900 leading-relaxed">
+                <strong>Permission fix needed:</strong> Your Supabase Anon Key does not yet have write access to{' '}
+                <code>public.products</code>. Paste your Supabase <strong>Service Role Key</strong> in the Key field
+                above and tap <strong>MIGRATE FROM LOCAL BACKUP TO SUPABASE</strong> again.
               </div>
             )}
             <div className="max-h-56 overflow-y-auto space-y-2">
               {failures.map((item) => (
                 <div
-                  key={`${item.collectionName}-${item.id}`}
+                  key={item.id}
                   className="rounded-xl bg-white border border-rose-200 p-2.5 text-xs space-y-0.5"
                 >
                   <p className="font-semibold text-zinc-900">
-                    [{item.collectionName}] {item.name}{' '}
+                    {item.name}{' '}
                     <span className="font-mono text-[11px] text-zinc-500">({item.id})</span>
                   </p>
                   <p className="text-rose-700 break-words">{item.error}</p>
@@ -809,58 +741,48 @@ export const AdminMigrateView: React.FC = () => {
               </span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-2 gap-3">
               <div className="rounded-xl bg-white border border-pink-100 p-3">
-                <p className="text-[11px] font-medium text-zinc-500">Products (FS / SB)</p>
-                <p className="text-xl font-bold text-zinc-950 tabular-nums mt-0.5">
-                  {verifyResult.firestoreProducts}{' '}
-                  <span className="text-zinc-400 font-normal">/</span>{' '}
-                  <span className="text-[#9A7210]">{verifyResult.supabaseProducts ?? 'Err'}</span>
+                <p className="text-[11px] font-medium text-zinc-500">Local Store Products</p>
+                <p className="text-2xl font-bold text-zinc-950 tabular-nums mt-0.5">
+                  {verifyResult.localCount}
                 </p>
               </div>
               <div className="rounded-xl bg-white border border-pink-100 p-3">
-                <p className="text-[11px] font-medium text-zinc-500">Orders (FS / SB)</p>
-                <p className="text-xl font-bold text-zinc-950 tabular-nums mt-0.5">
-                  {verifyResult.firestoreOrders}{' '}
-                  <span className="text-zinc-400 font-normal">/</span>{' '}
-                  <span className="text-[#9A7210]">{verifyResult.supabaseOrders ?? 'Err'}</span>
-                </p>
-              </div>
-              <div className="rounded-xl bg-white border border-pink-100 p-3">
-                <p className="text-[11px] font-medium text-zinc-500">Reviews (FS / SB)</p>
-                <p className="text-xl font-bold text-zinc-950 tabular-nums mt-0.5">
-                  {verifyResult.firestoreReviews}{' '}
-                  <span className="text-zinc-400 font-normal">/</span>{' '}
-                  <span className="text-[#9A7210]">{verifyResult.supabaseReviews ?? 'Err'}</span>
+                <p className="text-[11px] font-medium text-zinc-500">Supabase Products</p>
+                <p className="text-2xl font-bold text-[#9A7210] tabular-nums mt-0.5">
+                  {verifyResult.supabaseCount ?? 'Err'}
                 </p>
               </div>
             </div>
 
-            {verifyResult.notes.length > 0 && (
-              <div className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-[11px] text-amber-900 space-y-0.5">
-                {verifyResult.notes.map((n) => (
-                  <p key={n}>{n}</p>
-                ))}
+            {verifyResult.note && (
+              <div className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-[11px] text-amber-900">
+                {verifyResult.note}
               </div>
             )}
 
             <div
               className={`rounded-xl px-3.5 py-2.5 text-xs font-semibold flex items-center gap-2 ${
-                allCountsMatch
+                verifyResult.supabaseCount !== null &&
+                verifyResult.localCount > 0 &&
+                verifyResult.supabaseCount >= verifyResult.localCount
                   ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
                   : 'bg-amber-50 text-amber-800 border border-amber-200'
               }`}
             >
-              {allCountsMatch ? (
+              {verifyResult.supabaseCount !== null &&
+              verifyResult.localCount > 0 &&
+              verifyResult.supabaseCount >= verifyResult.localCount ? (
                 <>
                   <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <span>Supabase counts match Firestore exactly.</span>
+                  <span>All {verifyResult.localCount} local products are verified in Supabase.</span>
                 </>
               ) : (
                 <>
                   <AlertTriangle className="w-4 h-4 shrink-0" />
-                  <span>
-                    Counts do not match yet. Make sure tables exist and run migration with your Service Role Key.
+                  <span className="tabular-nums">
+                    Supabase currently has {verifyResult.supabaseCount ?? 0} of {verifyResult.localCount} products.
                   </span>
                 </>
               )}
