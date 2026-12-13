@@ -758,18 +758,11 @@ export const AdminDashboardView: React.FC = () => {
               <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2.5 w-full sm:w-auto">
                 <button
                   type="button"
-                  disabled={migratingToCloud}
-                  onClick={() => {
-                    void migrateLocalDataToFirestore().then((res) => {
-                      if (res) setMigrationSummary(res);
-                    });
-                  }}
-                  className="min-h-[44px] px-3 sm:px-4 py-2.5 rounded-xl bg-[#0A0A0A] text-[#D4AF37] border border-[#D4AF37]/60 text-xs font-semibold hover:bg-[#18181B] disabled:opacity-60 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  onClick={() => navigate('admin-migrate')}
+                  className="min-h-[44px] px-3 sm:px-4 py-2.5 rounded-xl bg-[#0A0A0A] text-[#D4AF37] border border-[#D4AF37]/60 text-xs font-semibold hover:bg-[#18181B] inline-flex items-center justify-center gap-1.5 cursor-pointer"
                 >
-                  <Upload className={`w-3.5 h-3.5 shrink-0 ${migratingToCloud ? 'animate-pulse' : ''}`} />
-                  <span className="truncate">
-                    {migratingToCloud ? 'Migrating to Cloud...' : 'Migrate My Data to Cloud'}
-                  </span>
+                  <Upload className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Migrate to Supabase</span>
                 </button>
                 <div className="grid grid-cols-2 sm:flex items-center gap-2.5">
                   <button
@@ -2505,19 +2498,29 @@ export const AdminDashboardView: React.FC = () => {
               <span>{syncingFromCloud ? 'Syncing from Cloud...' : 'Sync Settings'}</span>
             </button>
             {isAdmin && (
-              <button
-                type="button"
-                disabled={migratingToCloud}
-                onClick={() => {
-                  void migrateLocalDataToFirestore().then((res) => {
-                    if (res) setMigrationSummary(res);
-                  });
-                }}
-                className="w-full sm:w-auto min-h-[48px] px-5 py-3 rounded-xl bg-[#0A0A0A] text-[#D4AF37] border border-[#D4AF37]/60 text-sm font-semibold hover:bg-[#18181B] disabled:opacity-60 inline-flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <Upload className={`w-4 h-4 ${migratingToCloud ? 'animate-pulse' : ''}`} />
-                <span>{migratingToCloud ? 'Migrating to Cloud...' : 'Migrate My Data to Cloud'}</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => navigate('admin-migrate')}
+                  className="w-full sm:w-auto min-h-[48px] px-5 py-3 rounded-xl bg-[#0A0A0A] text-[#D4AF37] border border-[#D4AF37]/60 text-sm font-semibold hover:bg-[#18181B] inline-flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Upload className="w-4 h-4" />
+                  <span>Migrate Firestore to Supabase</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={migratingToCloud}
+                  onClick={() => {
+                    void migrateLocalDataToFirestore().then((res) => {
+                      if (res) setMigrationSummary(res);
+                    });
+                  }}
+                  className="w-full sm:w-auto min-h-[48px] px-5 py-3 rounded-xl border border-pink-200 text-sm font-semibold text-zinc-700 hover:bg-[#FFF1F2] disabled:opacity-60 inline-flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Upload className={`w-4 h-4 ${migratingToCloud ? 'animate-pulse' : ''}`} />
+                  <span>{migratingToCloud ? 'Importing...' : 'Import Local Phone Backup'}</span>
+                </button>
+              </>
             )}
           </div>
         </form>
