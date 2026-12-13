@@ -7,8 +7,9 @@ import {
   persistentLocalCache,
   persistentMultipleTabManager,
 } from 'firebase/firestore';
-import { getDownloadURL, getStorage, ref, uploadBytes } from 'firebase/storage';
+import { getDownloadURL, getStorage, ref, uploadBytes, uploadBytesResumable } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { SUPABASE_ANON_KEY, SUPABASE_URL } from './supabase';
 
 const app = initializeApp(firebaseConfig);
 export const db = initializeFirestore(
@@ -305,4 +306,99 @@ export async function uploadProductImage(file: File, productId: string): Promise
     storageTimedOutThisSession = true;
     return dataUrl;
   }
+}
+
+export const MAX_PRODUCT_VIDEO_BYTES = 50 * 1024 * 1024; // 50MB
+
+/**
+ * Uploads a product MP4 video (max 50MB) with live progress callback.
+ * Uses Supabase Storage bucket "product-videos" when VITE_SUPABASE_URL + VITE_SUPABASE_ANON_KEY
+ * are configured, otherwise uploads to Firebase Storage under "product-videos/".
+ */
+export async function uploadProductVideo(
+  file: File,
+  productId: string,
+  onProgress?: (percent: number) => void
+): Promise<string> {
+  if (!file.type.startsWith('video/') && !/\.mp4$/i.test(file.name)) {
+    throw new Error('Please choose a valid MP4 video file.');
+  }
+  if (file.size > MAX_PRODUCT_VIDEO_BYTES) {
+    throw new Error('Video exceeds 50MB limit. Please choose a smaller MP4 clip.');
+  }
+
+  const cleanExt = (file.name.split('.').pop() || 'mp4').toLowerCase().replace(/[^a-z0-9]/g, '') || 'mp4';
+  const safeBase = file.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40) || 'video';
+  const objectPath = `${productId}/${Date.now()}_${safeBase}.${cleanExt}`;
+
+  const supabaseUrl = SUPABASE_URL;
+  const supabaseKey = SUPABASE_ANON_KEY;
+
+  if (supabaseUrl && supabaseKey) {
+    try {
+      const uploadEndpoint = `${supabaseUrl}/storage/v1/object/product-videos/${objectPath}`;
+      onProgress?.(15);
+      const resp = await fetch(uploadEndpoint, {
+        method: 'POST',
+        headers: {
+          apikey: supabaseKey,
+          Authorization: `Bearer ${supabaseKey}`,
+          'Content-Type': file.type || 'video/mp4',
+          'x-upsert': 'true',
+        },
+        body: file,
+      });
+      if (resp.ok) {
+        onProgress?.(100);
+        return `${supabaseUrl}/storage/v1/object/public/product-videos/${objectPath}`;
+      }
+    } catch {
+      // Fall back to Firebase Storage if Supabase product-videos bucket is not provisioned yet
+    }
+  }
+
+  const storageRef = ref(storage, `product-videos/${objectPath}`);
+  return await new Promise<string>((resolve, reject) => {
+    const task = uploadBytesResumable(storageRef, file, {
+      contentType: file.type || 'video/mp4',
+    });
+    let settled = false;
+    const timeoutId = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        task.cancel();
+        reject(new Error('Video upload timed out. You can also paste a YouTube, TikTok, or Instagram link.'));
+      }
+    }, 60000);
+
+    task.on(
+      'state_changed',
+      (snap) => {
+        if (snap.totalBytes > 0) {
+          onProgress?.(Math.min(99, Math.round((snap.bytesTransferred / snap.totalBytes) * 100)));
+        }
+      },
+      (err) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timeoutId);
+          reject(err instanceof Error ? err : new Error('Video upload failed.'));
+        }
+      },
+      () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timeoutId);
+          void getDownloadURL(task.snapshot.ref)
+            .then((url) => {
+              onProgress?.(100);
+              resolve(url);
+            })
+            .catch((err) => {
+              reject(err instanceof Error ? err : new Error('Could not retrieve video URL.'));
+            });
+        }
+      }
+    );
+  });
 }

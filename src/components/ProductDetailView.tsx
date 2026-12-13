@@ -1,24 +1,40 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Check,
   ChevronLeft,
   ChevronRight,
+  Copy,
+  ExternalLink,
   Heart,
+  Maximize2,
+  MessageCircle,
   Minus,
+  Pause,
   Play,
   Plus,
+  Send,
+  Share2,
   ShieldCheck,
   ShoppingBag,
   Star,
   Trash2,
   Truck,
+  Volume2,
+  VolumeX,
+  X,
   ZoomIn,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { BRAND_LOGO_URL } from '../types';
 import { calcDiscountPercent, formatDateTime, formatNaira, getStockBadge } from '../utils/format';
 import { getFullProductDescription, getReliableProductImage } from '../utils/productCopy';
+import {
+  copyShareUrlToClipboard,
+  getProductSharePreviewUrl,
+  isMobileShareDevice,
+} from '../utils/share';
+import { ParsedVideo, parseProductVideo } from '../utils/video';
 import {
   findColorVariant,
   getColorVariants,
@@ -64,10 +80,18 @@ export const ProductDetailView: React.FC = () => {
 
   const [activeMediaIdx, setActiveMediaIdx] = useState(0);
   const [failedImages, setFailedImages] = useState<Record<number, boolean>>({});
-  const [showVideo, setShowVideo] = useState(false);
+  const [isGalleryInView, setIsGalleryInView] = useState(true);
+  const [isVideoMuted, setIsVideoMuted] = useState(true);
+  const [isVideoPlaying, setIsVideoPlaying] = useState(false);
+  const [userPausedVideo, setUserPausedVideo] = useState(false);
+  const [embedActivated, setEmbedActivated] = useState(false);
+  const [sharePopupOpen, setSharePopupOpen] = useState(false);
   const [zoomed, setZoomed] = useState(false);
   const [zoomPos, setZoomPos] = useState({ x: 50, y: 50 });
   const touchStartXRef = useRef<number | null>(null);
+  const galleryContainerRef = useRef<HTMLDivElement | null>(null);
+  const videoElRef = useRef<HTMLVideoElement | null>(null);
+  const shareMenuRef = useRef<HTMLDivElement | null>(null);
   const [selectedSize, setSelectedSize] = useState(product?.sizes[0] || 'Standard');
   const [selectedColor, setSelectedColor] = useState(
     product
@@ -105,8 +129,28 @@ export const ProductDetailView: React.FC = () => {
     return list;
   }, [product, colorVariants]);
 
+  const parsedVideo = useMemo(
+    () => parseProductVideo(product?.videoUrl),
+    [product?.videoUrl]
+  );
+
+  type GalleryMediaItem =
+    | { kind: 'video'; video: ParsedVideo }
+    | { kind: 'image'; url: string; imageIdx: number };
+
+  const mediaItems = useMemo<GalleryMediaItem[]>(() => {
+    const items: GalleryMediaItem[] = [];
+    if (parsedVideo) {
+      items.push({ kind: 'video', video: parsedVideo });
+    }
+    galleryImages.forEach((url, imageIdx) => {
+      items.push({ kind: 'image', url, imageIdx });
+    });
+    return items;
+  }, [parsedVideo, galleryImages]);
+
   // Sync defaults and scroll to top immediately when switching products (e.g. Related Products)
-  React.useEffect(() => {
+  useEffect(() => {
     if (product) {
       const mustChooseColor = hasColorVariants(product) || product.colors.length > 1;
       setSelectedSize(product.sizes[0] || 'Standard');
@@ -115,11 +159,70 @@ export const ProductDetailView: React.FC = () => {
       setQuantity(1);
       setActiveMediaIdx(0);
       setFailedImages({});
-      setShowVideo(false);
+      setIsVideoMuted(true);
+      setIsVideoPlaying(false);
+      setUserPausedVideo(false);
+      setEmbedActivated(false);
+      setSharePopupOpen(false);
       setZoomed(false);
       window.scrollTo({ top: 0, behavior: 'auto' });
     }
   }, [product?.id]);
+
+  // Observe gallery viewport visibility for muted autoplay on scroll
+  useEffect(() => {
+    const el = galleryContainerRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (entry) {
+          setIsGalleryInView(entry.isIntersecting && entry.intersectionRatio >= 0.35);
+        }
+      },
+      { threshold: [0, 0.35, 0.7] }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [product?.id]);
+
+  // Autoplay muted MP4 video when visible on scroll; pause when scrolled away or viewing photo
+  useEffect(() => {
+    const active = mediaItems[activeMediaIdx];
+    const videoEl = videoElRef.current;
+    if (!active || active.kind !== 'video') {
+      if (videoEl && !videoEl.paused) {
+        videoEl.pause();
+      }
+      return;
+    }
+    if (active.video.kind === 'mp4' && videoEl) {
+      if (isGalleryInView && !userPausedVideo) {
+        const playPromise = videoEl.play();
+        if (playPromise && typeof playPromise.catch === 'function') {
+          playPromise.catch(() => {
+            // Browser blocked autoplay; centered Play button handles manual tap
+          });
+        }
+      } else if (!isGalleryInView && !videoEl.paused) {
+        videoEl.pause();
+      }
+    } else if (active.video.kind !== 'mp4' && isGalleryInView && !embedActivated) {
+      setEmbedActivated(true);
+    }
+  }, [mediaItems, activeMediaIdx, isGalleryInView, userPausedVideo, embedActivated]);
+
+  // Close Share popup on outside click
+  useEffect(() => {
+    if (!sharePopupOpen) return;
+    const handleOutside = (event: MouseEvent) => {
+      if (shareMenuRef.current && !shareMenuRef.current.contains(event.target as Node)) {
+        setSharePopupOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [sharePopupOpen]);
 
   const productReviews = useMemo(() => {
     if (!product) return [];
@@ -226,9 +329,9 @@ export const ProductDetailView: React.FC = () => {
     setColorError(null);
     setQuantity(1);
     if (variant?.image) {
-      const idx = galleryImages.indexOf(variant.image);
+      const idx = mediaItems.findIndex((m) => m.kind === 'image' && m.url === variant.image);
       if (idx >= 0) {
-        setShowVideo(false);
+        setZoomed(false);
         setActiveMediaIdx(idx);
       }
     }
@@ -291,6 +394,69 @@ export const ProductDetailView: React.FC = () => {
     if (!validateBeforeAdd()) return;
     await addToCart(product, selectedSize, selectedColor || product.colors[0] || 'Standard', quantity);
     navigate('checkout');
+  };
+
+  const shareLink = getProductSharePreviewUrl(product.id);
+
+  const copyShareLink = async () => {
+    const ok = await copyShareUrlToClipboard(shareLink);
+    if (ok) {
+      showToast('Link copied', 'success');
+    } else {
+      showToast('Could not copy link', 'error');
+    }
+  };
+
+  const handleShareClick = async () => {
+    setSharePopupOpen((prev) => !prev);
+
+    if (isMobileShareDevice() && typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({ url: shareLink });
+      } catch {
+        // User cancelled native share sheet or browser fell back to popup
+      }
+      return;
+    }
+
+    await copyShareLink();
+  };
+
+  const togglePlayPauseVideo = () => {
+    const el = videoElRef.current;
+    if (!el) return;
+    if (el.paused) {
+      setUserPausedVideo(false);
+      void el.play().catch(() => {});
+    } else {
+      setUserPausedVideo(true);
+      el.pause();
+    }
+  };
+
+  const toggleUnmuteVideo = () => {
+    const el = videoElRef.current;
+    const nextMuted = !isVideoMuted;
+    setIsVideoMuted(nextMuted);
+    if (el) {
+      el.muted = nextMuted;
+      if (!nextMuted && el.paused) {
+        setUserPausedVideo(false);
+        void el.play().catch(() => {});
+      }
+    }
+  };
+
+  const enterVideoFullscreen = () => {
+    const el = videoElRef.current as
+      | (HTMLVideoElement & { webkitEnterFullscreen?: () => void })
+      | null;
+    if (!el) return;
+    if (typeof el.requestFullscreen === 'function') {
+      void el.requestFullscreen().catch(() => {});
+    } else if (typeof el.webkitEnterFullscreen === 'function') {
+      el.webkitEnterFullscreen();
+    }
   };
 
   const handlePostReview = async (e: React.FormEvent) => {
@@ -376,160 +542,360 @@ export const ProductDetailView: React.FC = () => {
 
       {/* Main Split Gallery + Purchase Module */}
       <div className="grid lg:grid-cols-12 gap-8 lg:gap-12 items-start">
-        {/* Left: Multi-Image Swipeable Gallery with Zoom + Video */}
+        {/* Left: Video-First + Multi-Image Swipeable Gallery with Zoom */}
         <div className="lg:col-span-7 space-y-3 lg:sticky lg:top-24">
-          <div
-            onMouseMove={handleMouseMove}
-            onMouseLeave={() => setZoomed(false)}
-            onTouchStart={(e) => {
-              touchStartXRef.current = e.touches[0]?.clientX ?? null;
-            }}
-            onTouchEnd={(e) => {
-              if (touchStartXRef.current === null || galleryImages.length <= 1 || showVideo) return;
-              const endX = e.changedTouches[0]?.clientX ?? touchStartXRef.current;
-              const delta = endX - touchStartXRef.current;
-              touchStartXRef.current = null;
-              if (Math.abs(delta) > 40) {
-                setActiveMediaIdx((prev) =>
-                  delta < 0
-                    ? (prev + 1) % galleryImages.length
-                    : (prev - 1 + galleryImages.length) % galleryImages.length
-                );
-              }
-            }}
-            onClick={() => !showVideo && !failedImages[activeMediaIdx] && setZoomed((z) => !z)}
-            className="relative aspect-[4/3] rounded-3xl overflow-hidden bg-rose-50/50 border border-pink-100 cursor-zoom-in select-none"
-          >
-            {showVideo && product.videoUrl ? (
-              <video
-                src={product.videoUrl}
-                controls
-                autoPlay
-                className="w-full h-full object-cover"
-              />
-            ) : !failedImages[activeMediaIdx] && (galleryImages[activeMediaIdx] || galleryImages[0]) ? (
-              <img
-                src={galleryImages[activeMediaIdx] || galleryImages[0]}
-                alt={`${product.name} view ${activeMediaIdx + 1}`}
-                referrerPolicy="no-referrer"
-                onError={() =>
-                  setFailedImages((prev) => ({ ...prev, [activeMediaIdx]: true }))
-                }
-                style={
-                  zoomed
-                    ? { transform: 'scale(1.85)', transformOrigin: `${zoomPos.x}% ${zoomPos.y}%` }
-                    : undefined
-                }
-                className="w-full h-full object-cover transition-transform duration-200"
-              />
-            ) : (
-              <div className="w-full h-full bg-[#0A0A0A] flex flex-col items-center justify-center p-6 text-center">
-                <img
-                  src={BRAND_LOGO_URL}
-                  alt={product.name}
-                  referrerPolicy="no-referrer"
-                  className="w-24 h-24 rounded-full object-contain ring-2 ring-[#D4AF37] mb-3"
-                />
-                <span className="text-sm font-semibold text-[#D4AF37] max-w-xs line-clamp-2">
-                  {product.name}
-                </span>
-              </div>
-            )}
+          {(() => {
+            const safeIdx = activeMediaIdx < mediaItems.length ? activeMediaIdx : 0;
+            const activeItem = mediaItems[safeIdx];
+            const isVideoSlide = activeItem?.kind === 'video';
+            const activeImageIdx = activeItem?.kind === 'image' ? activeItem.imageIdx : 0;
 
-            {!showVideo && galleryImages.length > 1 && (
-              <>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setActiveMediaIdx(
-                      (prev) => (prev - 1 + galleryImages.length) % galleryImages.length
+            return (
+              <div
+                ref={galleryContainerRef}
+                onMouseMove={handleMouseMove}
+                onMouseLeave={() => setZoomed(false)}
+                onTouchStart={(e) => {
+                  touchStartXRef.current = e.touches[0]?.clientX ?? null;
+                }}
+                onTouchEnd={(e) => {
+                  if (touchStartXRef.current === null || mediaItems.length <= 1) return;
+                  const endX = e.changedTouches[0]?.clientX ?? touchStartXRef.current;
+                  const delta = endX - touchStartXRef.current;
+                  touchStartXRef.current = null;
+                  if (Math.abs(delta) > 40) {
+                    setZoomed(false);
+                    setActiveMediaIdx((prev) =>
+                      delta < 0
+                        ? (prev + 1) % mediaItems.length
+                        : (prev - 1 + mediaItems.length) % mediaItems.length
                     );
-                  }}
-                  aria-label="Previous image"
-                  className="absolute left-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/90 text-[#0A0A0A] hover:bg-[#D4AF37] flex items-center justify-center shadow-sm cursor-pointer"
-                >
-                  <ChevronLeft className="w-5 h-5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setActiveMediaIdx((prev) => (prev + 1) % galleryImages.length);
-                  }}
-                  aria-label="Next image"
-                  className="absolute right-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/90 text-[#0A0A0A] hover:bg-[#D4AF37] flex items-center justify-center shadow-sm cursor-pointer"
-                >
-                  <ChevronRight className="w-5 h-5" />
-                </button>
-              </>
-            )}
-
-            {!showVideo && !failedImages[activeMediaIdx] && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setZoomed((z) => !z);
+                  }
                 }}
-                className="absolute bottom-3 right-3 min-h-[40px] px-3 rounded-xl bg-white/90 backdrop-blur-sm text-xs font-medium text-zinc-800 inline-flex items-center gap-1.5 shadow-sm cursor-pointer"
-              >
-                <ZoomIn className="w-4 h-4 text-pink-500" />
-                <span>{zoomed ? 'Reset Zoom' : 'Tap to Zoom'}</span>
-              </button>
-            )}
-          </div>
-
-          {/* Thumbnails */}
-          <div className="flex items-center gap-3 overflow-x-auto pb-1">
-            {galleryImages.map((imgUrl, idx) => (
-              <button
-                key={`${imgUrl}-${idx}`}
-                type="button"
                 onClick={() => {
-                  setShowVideo(false);
-                  setActiveMediaIdx(idx);
+                  if (!isVideoSlide && !failedImages[activeImageIdx]) {
+                    setZoomed((z) => !z);
+                  }
                 }}
-                className={`w-20 h-16 rounded-xl overflow-hidden border-2 shrink-0 transition-all cursor-pointer ${
-                  !showVideo && activeMediaIdx === idx
-                    ? 'border-pink-500 shadow-sm'
-                    : 'border-pink-100 opacity-75 hover:opacity-100'
+                className={`relative aspect-[4/3] rounded-3xl overflow-hidden bg-rose-50/50 border border-pink-100 select-none ${
+                  isVideoSlide ? 'bg-black cursor-pointer' : 'cursor-zoom-in'
                 }`}
               >
-                {!failedImages[idx] && imgUrl ? (
+                {isVideoSlide && activeItem.kind === 'video' ? (
+                  activeItem.video.kind === 'mp4' ? (
+                    <div className="relative w-full h-full bg-black">
+                      <video
+                        ref={videoElRef}
+                        src={activeItem.video.src}
+                        poster={galleryImages[0] || undefined}
+                        muted={isVideoMuted}
+                        playsInline
+                        loop
+                        preload="metadata"
+                        onPlay={() => setIsVideoPlaying(true)}
+                        onPause={() => setIsVideoPlaying(false)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (!isVideoPlaying) {
+                            togglePlayPauseVideo();
+                          } else if (isVideoMuted) {
+                            toggleUnmuteVideo();
+                          } else {
+                            togglePlayPauseVideo();
+                          }
+                        }}
+                        className="w-full h-full object-contain bg-black"
+                      />
+
+                      {!isVideoPlaying && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            togglePlayPauseVideo();
+                          }}
+                          aria-label="Play product video"
+                          className="absolute inset-0 m-auto w-16 h-16 rounded-full bg-[#0A0A0A]/80 text-white border-2 border-[#D4AF37] flex items-center justify-center shadow-lg hover:bg-[#EC4899] transition-colors cursor-pointer"
+                        >
+                          <Play className="w-7 h-7 fill-current ml-1" />
+                        </button>
+                      )}
+
+                      <div className="absolute bottom-3 right-3 flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            togglePlayPauseVideo();
+                          }}
+                          aria-label={isVideoPlaying ? 'Pause video' : 'Play video'}
+                          className="min-h-[38px] min-w-[38px] px-2.5 rounded-xl bg-black/75 backdrop-blur-sm text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 border border-white/20 hover:bg-black cursor-pointer"
+                        >
+                          {isVideoPlaying ? (
+                            <Pause className="w-3.5 h-3.5" />
+                          ) : (
+                            <Play className="w-3.5 h-3.5 fill-current" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleUnmuteVideo();
+                          }}
+                          aria-label={isVideoMuted ? 'Unmute video' : 'Mute video'}
+                          className="min-h-[38px] px-3 rounded-xl bg-black/75 backdrop-blur-sm text-white text-xs font-semibold inline-flex items-center gap-1.5 border border-white/20 hover:bg-black cursor-pointer"
+                        >
+                          {isVideoMuted ? (
+                            <>
+                              <VolumeX className="w-3.5 h-3.5 text-[#D4AF37]" />
+                              <span>Tap to Unmute</span>
+                            </>
+                          ) : (
+                            <>
+                              <Volume2 className="w-3.5 h-3.5 text-[#EC4899]" />
+                              <span>Sound On</span>
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            enterVideoFullscreen();
+                          }}
+                          aria-label="Fullscreen video"
+                          className="min-h-[38px] min-w-[38px] rounded-xl bg-black/75 backdrop-blur-sm text-white inline-flex items-center justify-center border border-white/20 hover:bg-black cursor-pointer"
+                        >
+                          <Maximize2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ) : activeItem.video.kind === 'external' ? (
+                    <div className="relative w-full h-full bg-[#0A0A0A] flex flex-col items-center justify-center p-6 text-center gap-4">
+                      {galleryImages[0] && (
+                        <img
+                          src={galleryImages[0]}
+                          alt={product.name}
+                          referrerPolicy="no-referrer"
+                          className="absolute inset-0 w-full h-full object-cover opacity-35"
+                        />
+                      )}
+                      <div className="relative z-10 flex flex-col items-center gap-3">
+                        <a
+                          href={activeItem.video.originalUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={(e) => e.stopPropagation()}
+                          className="w-16 h-16 rounded-full bg-[#EC4899] text-white border-2 border-[#D4AF37] flex items-center justify-center shadow-lg hover:scale-105 transition-transform"
+                        >
+                          <Play className="w-7 h-7 fill-current ml-1" />
+                        </a>
+                        <a
+                          href={activeItem.video.originalUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={(e) => e.stopPropagation()}
+                          className="px-4 py-2 rounded-xl bg-black/80 text-white text-xs font-semibold border border-[#D4AF37]/60 inline-flex items-center gap-1.5"
+                        >
+                          <span>Watch on {activeItem.video.platform}</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="relative w-full h-full bg-black">
+                      {embedActivated ? (
+                        <iframe
+                          src={activeItem.video.embedUrl}
+                          title={`${product.name} video`}
+                          allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
+                          allowFullScreen
+                          className="w-full h-full border-0"
+                        />
+                      ) : (
+                        <div className="relative w-full h-full flex items-center justify-center">
+                          {galleryImages[0] && (
+                            <img
+                              src={galleryImages[0]}
+                              alt={product.name}
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover opacity-60"
+                            />
+                          )}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setEmbedActivated(true);
+                            }}
+                            aria-label="Play product video"
+                            className="absolute w-16 h-16 rounded-full bg-[#0A0A0A]/85 text-white border-2 border-[#D4AF37] flex items-center justify-center shadow-lg hover:bg-[#EC4899] transition-colors cursor-pointer"
+                          >
+                            <Play className="w-7 h-7 fill-current ml-1" />
+                          </button>
+                        </div>
+                      )}
+                      <a
+                        href={activeItem.video.originalUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={(e) => e.stopPropagation()}
+                        className="absolute bottom-3 right-3 min-h-[36px] px-3 rounded-xl bg-black/75 backdrop-blur-sm text-white text-xs font-semibold inline-flex items-center gap-1.5 border border-white/20"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5 text-[#D4AF37]" />
+                        <span>Open Video</span>
+                      </a>
+                    </div>
+                  )
+                ) : activeItem?.kind === 'image' && !failedImages[activeImageIdx] && activeItem.url ? (
                   <img
-                    src={imgUrl}
-                    alt={`${product.name} thumbnail ${idx + 1}`}
+                    src={activeItem.url}
+                    alt={`${product.name} view ${activeImageIdx + 1}`}
                     referrerPolicy="no-referrer"
-                    onError={() => setFailedImages((prev) => ({ ...prev, [idx]: true }))}
-                    className="w-full h-full object-cover"
+                    onError={() =>
+                      setFailedImages((prev) => ({ ...prev, [activeImageIdx]: true }))
+                    }
+                    style={
+                      zoomed
+                        ? { transform: 'scale(1.85)', transformOrigin: `${zoomPos.x}% ${zoomPos.y}%` }
+                        : undefined
+                    }
+                    className="w-full h-full object-cover transition-transform duration-200"
                   />
                 ) : (
-                  <div className="w-full h-full bg-[#0A0A0A] flex items-center justify-center">
+                  <div className="w-full h-full bg-[#0A0A0A] flex flex-col items-center justify-center p-6 text-center">
                     <img
                       src={BRAND_LOGO_URL}
                       alt={product.name}
-                      className="w-8 h-8 rounded-full object-contain"
+                      referrerPolicy="no-referrer"
+                      className="w-24 h-24 rounded-full object-contain ring-2 ring-[#D4AF37] mb-3"
                     />
+                    <span className="text-sm font-semibold text-[#D4AF37] max-w-xs line-clamp-2">
+                      {product.name}
+                    </span>
                   </div>
                 )}
-              </button>
-            ))}
 
-            {product.videoUrl && (
-              <button
-                type="button"
-                onClick={() => setShowVideo(true)}
-                className={`w-20 h-16 rounded-xl border-2 shrink-0 flex flex-col items-center justify-center gap-1 text-xs font-medium cursor-pointer ${
-                  showVideo
-                    ? 'border-pink-500 bg-pink-50 text-pink-600'
-                    : 'border-pink-100 bg-rose-50/40 text-zinc-700'
-                }`}
-              >
-                <Play className="w-4 h-4" />
-                <span>Video</span>
-              </button>
-            )}
+                {mediaItems.length > 1 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setZoomed(false);
+                        setActiveMediaIdx(
+                          (prev) => (prev - 1 + mediaItems.length) % mediaItems.length
+                        );
+                      }}
+                      aria-label="Previous media"
+                      className="absolute left-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/90 text-[#0A0A0A] hover:bg-[#D4AF37] flex items-center justify-center shadow-sm cursor-pointer z-10"
+                    >
+                      <ChevronLeft className="w-5 h-5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setZoomed(false);
+                        setActiveMediaIdx((prev) => (prev + 1) % mediaItems.length);
+                      }}
+                      aria-label="Next media"
+                      className="absolute right-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/90 text-[#0A0A0A] hover:bg-[#D4AF37] flex items-center justify-center shadow-sm cursor-pointer z-10"
+                    >
+                      <ChevronRight className="w-5 h-5" />
+                    </button>
+                  </>
+                )}
+
+                {!isVideoSlide && !failedImages[activeImageIdx] && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setZoomed((z) => !z);
+                    }}
+                    className="absolute bottom-3 right-3 min-h-[40px] px-3 rounded-xl bg-white/90 backdrop-blur-sm text-xs font-medium text-zinc-800 inline-flex items-center gap-1.5 shadow-sm cursor-pointer"
+                  >
+                    <ZoomIn className="w-4 h-4 text-pink-500" />
+                    <span>{zoomed ? 'Reset Zoom' : 'Tap to Zoom'}</span>
+                  </button>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* Thumbnails (Video FIRST when present, followed by images) */}
+          <div className="flex items-center gap-3 overflow-x-auto pb-1">
+            {mediaItems.map((item, idx) => {
+              const isSelected = activeMediaIdx === idx;
+              if (item.kind === 'video') {
+                return (
+                  <button
+                    key="media-video-thumb"
+                    type="button"
+                    onClick={() => {
+                      setZoomed(false);
+                      setActiveMediaIdx(idx);
+                    }}
+                    className={`relative w-20 h-16 rounded-xl overflow-hidden border-2 shrink-0 flex flex-col items-center justify-center bg-[#0A0A0A] text-white cursor-pointer ${
+                      isSelected
+                        ? 'border-pink-500 shadow-sm'
+                        : 'border-pink-100 opacity-85 hover:opacity-100'
+                    }`}
+                  >
+                    {galleryImages[0] && (
+                      <img
+                        src={galleryImages[0]}
+                        alt={`${product.name} video`}
+                        referrerPolicy="no-referrer"
+                        className="absolute inset-0 w-full h-full object-cover opacity-45"
+                      />
+                    )}
+                    <div className="relative z-10 flex flex-col items-center gap-0.5 text-[11px] font-semibold">
+                      <Play className="w-4 h-4 text-[#D4AF37] fill-current" />
+                      <span>Video</span>
+                    </div>
+                  </button>
+                );
+              }
+
+              return (
+                <button
+                  key={`${item.url}-${item.imageIdx}`}
+                  type="button"
+                  onClick={() => {
+                    setZoomed(false);
+                    setActiveMediaIdx(idx);
+                  }}
+                  className={`w-20 h-16 rounded-xl overflow-hidden border-2 shrink-0 transition-all cursor-pointer ${
+                    isSelected
+                      ? 'border-pink-500 shadow-sm'
+                      : 'border-pink-100 opacity-75 hover:opacity-100'
+                  }`}
+                >
+                  {!failedImages[item.imageIdx] && item.url ? (
+                    <img
+                      src={item.url}
+                      alt={`${product.name} thumbnail ${item.imageIdx + 1}`}
+                      referrerPolicy="no-referrer"
+                      onError={() =>
+                        setFailedImages((prev) => ({ ...prev, [item.imageIdx]: true }))
+                      }
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <div className="w-full h-full bg-[#0A0A0A] flex items-center justify-center">
+                      <img
+                        src={BRAND_LOGO_URL}
+                        alt={product.name}
+                        className="w-8 h-8 rounded-full object-contain"
+                      />
+                    </div>
+                  )}
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -754,7 +1120,7 @@ export const ProductDetailView: React.FC = () => {
 
           {/* Quantity & Actions */}
           <div className="space-y-3 pt-2">
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2.5 sm:gap-3">
               <div className="flex items-center border border-[#D4AF37]/40 rounded-xl bg-white h-12">
                 <button
                   type="button"
@@ -795,15 +1161,84 @@ export const ProductDetailView: React.FC = () => {
               </button>
             </div>
 
-            {!isActionSoldOut && (
+            <div ref={shareMenuRef} className="relative flex items-center gap-2.5 sm:gap-3">
+              {!isActionSoldOut && (
+                <button
+                  type="button"
+                  onClick={() => void handleBuyNow()}
+                  className="flex-1 h-12 rounded-xl bg-[#0A0A0A] text-[#D4AF37] border border-[#D4AF37]/50 text-sm font-semibold hover:bg-[#D4AF37] hover:text-[#0A0A0A] transition-colors cursor-pointer"
+                >
+                  Buy Now — Instant Checkout
+                </button>
+              )}
+
               <button
                 type="button"
-                onClick={() => void handleBuyNow()}
-                className="w-full h-12 rounded-xl bg-[#0A0A0A] text-[#D4AF37] border border-[#D4AF37]/50 text-sm font-semibold hover:bg-[#D4AF37] hover:text-[#0A0A0A] transition-colors cursor-pointer"
+                onClick={() => void handleShareClick()}
+                aria-expanded={sharePopupOpen}
+                aria-label={`Share ${product.name}`}
+                className={`${
+                  isActionSoldOut ? 'w-full' : 'px-4 shrink-0'
+                } h-12 rounded-xl border border-[#D4AF37]/50 bg-white text-[#0A0A0A] text-sm font-semibold hover:border-[#EC4899] hover:text-[#EC4899] transition-colors inline-flex items-center justify-center gap-2 cursor-pointer`}
               >
-                Buy Now — Instant Checkout
+                <Share2 className="w-4 h-4" />
+                <span>Share</span>
               </button>
-            )}
+
+              {sharePopupOpen && (
+                <div
+                  role="dialog"
+                  aria-label="Share product options"
+                  className="absolute right-0 bottom-14 z-30 w-64 rounded-2xl bg-white border border-pink-200 shadow-xl p-3 space-y-2"
+                >
+                  <div className="flex items-center justify-between pb-1.5 border-b border-pink-100">
+                    <span className="text-xs font-bold text-zinc-900">Share Product</span>
+                    <button
+                      type="button"
+                      onClick={() => setSharePopupOpen(false)}
+                      aria-label="Close share popup"
+                      className="p-1 rounded-lg text-zinc-400 hover:text-zinc-700 cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <a
+                    href={`https://wa.me/?text=${encodeURIComponent(shareLink)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => setSharePopupOpen(false)}
+                    className="w-full min-h-[42px] px-3 rounded-xl bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-semibold hover:bg-emerald-100 inline-flex items-center gap-2.5"
+                  >
+                    <MessageCircle className="w-4 h-4 shrink-0" />
+                    <span>Share on WhatsApp</span>
+                  </a>
+
+                  <a
+                    href={`https://t.me/share/url?url=${encodeURIComponent(shareLink)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => setSharePopupOpen(false)}
+                    className="w-full min-h-[42px] px-3 rounded-xl bg-sky-50 text-sky-800 border border-sky-200 text-xs font-semibold hover:bg-sky-100 inline-flex items-center gap-2.5"
+                  >
+                    <Send className="w-4 h-4 shrink-0" />
+                    <span>Share on Telegram</span>
+                  </a>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void copyShareLink();
+                      setSharePopupOpen(false);
+                    }}
+                    className="w-full min-h-[42px] px-3 rounded-xl bg-rose-50 text-[#EC4899] border border-pink-200 text-xs font-semibold hover:bg-pink-100 inline-flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <Copy className="w-4 h-4 shrink-0" />
+                    <span>Copy Link</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
 
           {/* Description & Delivery Highlights */}

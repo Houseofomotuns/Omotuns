@@ -265,6 +265,7 @@ export type AppRoute =
   | 'tracking'
   | 'wishlist'
   | 'admin'
+  | 'admin-migrate'
   | 'about'
   | 'contact'
   | 'privacy-policy'

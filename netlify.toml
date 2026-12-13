@@ -13,6 +13,11 @@
   status = 200
 
 [[redirects]]
+  from = "/share-preview"
+  to = "/.netlify/functions/share-preview"
+  status = 200
+
+[[redirects]]
   from = "/*"
   to = "/index.html"
   status = 200

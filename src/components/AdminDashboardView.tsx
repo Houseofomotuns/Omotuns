@@ -12,6 +12,7 @@ import {
   Eye,
   EyeOff,
   FileText,
+  Film,
   FolderKanban,
   Image as ImageIcon,
   LayoutDashboard,
@@ -19,6 +20,7 @@ import {
   Mail,
   MessageSquare,
   Package,
+  Play,
   Plus,
   RefreshCw,
   Search,
@@ -34,7 +36,12 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { MigrationResult, useStore } from '../context/StoreContext';
-import { compressImageToDataUrl, uploadProductImage } from '../lib/firebase';
+import {
+  MAX_PRODUCT_VIDEO_BYTES,
+  compressImageToDataUrl,
+  uploadProductImage,
+  uploadProductVideo,
+} from '../lib/firebase';
 import {
   ADMIN_EMAIL,
   BRAND_LOGO_URL,
@@ -52,6 +59,7 @@ import {
   normalizeCategoryName,
 } from '../types';
 import { formatDateTime, formatNaira } from '../utils/format';
+import { parseProductVideo } from '../utils/video';
 import {
   formatColorStockSummary,
   getProductTotalStock,
@@ -193,6 +201,8 @@ export const AdminDashboardView: React.FC = () => {
   const [uploadingColorId, setUploadingColorId] = useState<string | null>(null);
   const [newImageUrl, setNewImageUrl] = useState('');
   const [uploadingImg, setUploadingImg] = useState(false);
+  const [uploadingVideo, setUploadingVideo] = useState(false);
+  const [videoUploadProgress, setVideoUploadProgress] = useState(0);
   const [savingProduct, setSavingProduct] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [confirmModalDelete, setConfirmModalDelete] = useState(false);
@@ -539,13 +549,48 @@ export const AdminDashboardView: React.FC = () => {
     setEditingProduct({ ...editingProduct, images: nextImages });
   };
 
+  const handleProductVideoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !editingProduct) return;
+    if (!file.type.startsWith('video/') && !/\.mp4$/i.test(file.name)) {
+      showToast('Please select an MP4 video file.', 'error');
+      e.target.value = '';
+      return;
+    }
+    if (file.size > MAX_PRODUCT_VIDEO_BYTES) {
+      showToast('Video must be 50MB or smaller.', 'error');
+      e.target.value = '';
+      return;
+    }
+    setUploadingVideo(true);
+    setVideoUploadProgress(0);
+    try {
+      const url = await uploadProductVideo(
+        file,
+        editingProduct.id || `prod_${Date.now()}`,
+        (pct) => setVideoUploadProgress(pct)
+      );
+      setEditingProduct((prev) => (prev ? { ...prev, videoUrl: url } : prev));
+      showToast('Product video uploaded!', 'success');
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Could not upload video. You can paste a YouTube, TikTok, or Instagram link.',
+        'error'
+      );
+    } finally {
+      setUploadingVideo(false);
+      setVideoUploadProgress(0);
+      e.target.value = '';
+    }
+  };
+
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isAdmin) {
       showToast('Only the store admin can add or edit products.', 'error');
       return;
     }
-    if (!editingProduct || savingProduct || uploadingImg || uploadingColorId) return;
+    if (!editingProduct || savingProduct || uploadingImg || uploadingVideo || uploadingColorId) return;
     const parsedPrice = Number(priceInput);
     const parsedOldPrice = oldPriceInput.trim() === '' ? parsedPrice : Number(oldPriceInput);
     const parsedStock = Number(stockInput);
@@ -2640,18 +2685,104 @@ export const AdminDashboardView: React.FC = () => {
                   </div>
                 )}
 
-                <div className={colorVariantsDraft.length > 0 ? 'sm:col-span-2' : ''}>
-                  <label htmlFor="admin-prod-video" className="block text-xs font-semibold text-zinc-700 mb-1.5">
-                    Optional Video URL
-                  </label>
-                  <input
-                    id="admin-prod-video"
-                    type="url"
-                    value={editingProduct.videoUrl || ''}
-                    onChange={(e) => setEditingProduct({ ...editingProduct, videoUrl: e.target.value })}
-                    placeholder="https://..."
-                    className="w-full min-h-[48px] px-3.5 rounded-xl border border-pink-200 text-base sm:text-sm bg-white focus:outline-none focus:ring-2 focus:ring-[#EC4899]/40 focus:border-[#EC4899]"
-                  />
+                <div className="sm:col-span-2 rounded-2xl bg-[#FFF1F2]/50 border border-pink-100 p-3.5 sm:p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label htmlFor="admin-prod-video" className="text-xs font-semibold text-zinc-800 inline-flex items-center gap-1.5">
+                      <Film className="w-4 h-4 text-[#EC4899]" />
+                      <span>Product Video (Optional)</span>
+                    </label>
+                    {editingProduct.videoUrl?.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => setEditingProduct({ ...editingProduct, videoUrl: '' })}
+                        className="text-xs font-semibold text-rose-600 hover:text-rose-700 inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Remove Video</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row gap-2.5">
+                    <input
+                      id="admin-prod-video"
+                      type="url"
+                      value={editingProduct.videoUrl || ''}
+                      onChange={(e) => setEditingProduct({ ...editingProduct, videoUrl: e.target.value })}
+                      placeholder="Paste YouTube, TikTok, Instagram, or MP4 link (https://...)"
+                      className="w-full sm:flex-1 min-h-[46px] px-3.5 rounded-xl border border-pink-200 text-base sm:text-sm bg-white focus:outline-none focus:ring-2 focus:ring-[#EC4899]/40 focus:border-[#EC4899]"
+                    />
+                    <label
+                      htmlFor="admin-prod-video-file"
+                      className={`min-h-[46px] px-4 rounded-xl border-2 border-dashed border-[#D4AF37] bg-white hover:bg-[#FFF1F2] inline-flex items-center justify-center gap-2 text-xs sm:text-sm font-semibold text-[#0A0A0A] cursor-pointer shrink-0 ${
+                        uploadingVideo ? 'opacity-60 pointer-events-none' : ''
+                      }`}
+                    >
+                      <Upload className="w-4 h-4 text-[#EC4899]" />
+                      <span>
+                        {uploadingVideo
+                          ? `Uploading ${videoUploadProgress}%`
+                          : 'Upload MP4 (Max 50MB)'}
+                      </span>
+                      <input
+                        id="admin-prod-video-file"
+                        type="file"
+                        accept="video/mp4,video/*"
+                        disabled={uploadingVideo}
+                        onChange={(e) => void handleProductVideoUpload(e)}
+                        className="sr-only"
+                      />
+                    </label>
+                  </div>
+
+                  {uploadingVideo && (
+                    <div className="w-full h-2 rounded-full bg-pink-100 overflow-hidden">
+                      <div
+                        className="h-full bg-[#EC4899] transition-all duration-200"
+                        style={{ width: `${Math.max(8, videoUploadProgress)}%` }}
+                      />
+                    </div>
+                  )}
+
+                  {editingProduct.videoUrl?.trim() && (() => {
+                    const parsed = parseProductVideo(editingProduct.videoUrl);
+                    if (!parsed) return null;
+                    if (parsed.kind === 'mp4') {
+                      return (
+                        <div className="rounded-xl overflow-hidden border border-pink-200 bg-black aspect-video max-h-48">
+                          <video
+                            src={parsed.src}
+                            controls
+                            muted
+                            playsInline
+                            className="w-full h-full object-contain"
+                          />
+                        </div>
+                      );
+                    }
+                    return (
+                      <div className="rounded-xl border border-pink-200 bg-white px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                        <span className="inline-flex items-center gap-2 font-semibold text-zinc-800 truncate">
+                          <Play className="w-4 h-4 text-[#EC4899] shrink-0" />
+                          <span className="capitalize">
+                            {parsed.kind === 'external' ? parsed.platform : parsed.kind} video linked
+                          </span>
+                        </span>
+                        <a
+                          href={parsed.originalUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-[#EC4899] font-semibold hover:underline shrink-0"
+                        >
+                          Open link
+                        </a>
+                      </div>
+                    );
+                  })()}
+
+                  <p className="text-[11px] text-zinc-500">
+                    Video plays first in the product gallery before photos. Supports YouTube, TikTok, Instagram Reels, or MP4 uploads up to 50MB.
+                  </p>
                 </div>
               </div>
 
@@ -3248,13 +3379,15 @@ export const AdminDashboardView: React.FC = () => {
               </button>
               <button
                 type="submit"
-                disabled={savingProduct || uploadingImg || Boolean(uploadingColorId)}
+                disabled={savingProduct || uploadingImg || uploadingVideo || Boolean(uploadingColorId)}
                 className="flex-1 min-h-[48px] px-5 rounded-xl bg-[#EC4899] text-white text-base font-bold hover:bg-[#D4AF37] hover:text-[#0A0A0A] disabled:opacity-60 transition-colors inline-flex items-center justify-center gap-2 cursor-pointer"
               >
                 <CheckCircle2 className="w-5 h-5 shrink-0" />
                 <span>
                   {savingProduct
                     ? 'Saving...'
+                    : uploadingVideo
+                    ? `Uploading Video (${videoUploadProgress}%)...`
                     : uploadingImg || uploadingColorId
                     ? 'Processing Photo...'
                     : isNewProduct

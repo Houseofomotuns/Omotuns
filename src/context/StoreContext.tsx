@@ -72,6 +72,7 @@ import {
   normalizeStorePickupAddress,
 } from '../data/seedData';
 import { dispatchOrderConfirmationEmail } from '../utils/orderEmail';
+import { getFullProductDescription, getReliableProductImage } from '../utils/productCopy';
 import { sanitizeId } from '../utils/format';
 import {
   adjustProductStockForOrderItems,
@@ -83,6 +84,35 @@ import {
   hasColorVariants,
   normalizeColorVariants,
 } from '../utils/variants';
+
+const CANONICAL_SITE_ORIGIN = 'https://houseofomotuns.com';
+const DEFAULT_OG_IMAGE = `${CANONICAL_SITE_ORIGIN}/assets/aistudio/house-of-omotuns-logo_5c1c4840.jpg`;
+
+function extractProductVideoUrl(raw: Record<string, unknown>): string {
+  const direct = typeof raw.videoUrl === 'string' ? raw.videoUrl.trim() : '';
+  if (direct) return direct.slice(0, 500);
+  const snake = typeof raw.video_url === 'string' ? raw.video_url.trim() : '';
+  return snake ? snake.slice(0, 500) : '';
+}
+
+function toAbsoluteOgImageUrl(rawUrl?: string | null): string {
+  const clean = (rawUrl || '').trim();
+  if (!clean || clean.startsWith('data:')) return DEFAULT_OG_IMAGE;
+  if (/^https?:\/\//i.test(clean)) return clean;
+  if (clean.startsWith('/')) return `${CANONICAL_SITE_ORIGIN}${clean}`;
+  return DEFAULT_OG_IMAGE;
+}
+
+function setMetaContent(attr: 'name' | 'property', key: string, content: string): void {
+  if (typeof document === 'undefined') return;
+  let el = document.querySelector(`meta[${attr}="${key}"]`);
+  if (!el) {
+    el = document.createElement('meta');
+    el.setAttribute(attr, key);
+    document.head.appendChild(el);
+  }
+  el.setAttribute('content', content);
+}
 
 interface ToastMessage {
   id: number;
@@ -297,6 +327,11 @@ function parseLocationState(
     return { route: 'tracking', trackCode, trackEmail };
   }
 
+  const productParam = (params.get('product') || '').trim();
+  if (productParam) {
+    return { route: 'product', productId: productParam, trackCode, trackEmail };
+  }
+
   const cleanPath = pathname.replace(/\/+$/, '') || '/';
   const lower = cleanPath.toLowerCase();
 
@@ -310,6 +345,7 @@ function parseLocationState(
   }
   if (lower === '/wishlist') return { route: 'wishlist', trackCode, trackEmail };
   if (lower === '/admin') return { route: 'admin', trackCode, trackEmail };
+  if (lower === '/admin/migrate') return { route: 'admin-migrate', trackCode, trackEmail };
   if (lower === '/about' || lower === '/about-us') {
     return { route: 'about', trackCode, trackEmail };
   }
@@ -371,6 +407,8 @@ function buildRoutePath(
       return '/wishlist';
     case 'admin':
       return '/admin';
+    case 'admin-migrate':
+      return '/admin/migrate';
     case 'about':
       return '/about';
     case 'contact':
@@ -434,6 +472,10 @@ const ROUTE_META: Record<AppRoute, { title: string; description: string }> = {
   admin: {
     title: 'Store Admin Dashboard | House of Omotuns',
     description: 'Manage products, orders, customer reviews, and store settings.',
+  },
+  'admin-migrate': {
+    title: 'Product Migration | House of Omotuns',
+    description: 'Admin-only tool to migrate products from Firestore to Supabase.',
   },
   about: {
     title: 'About Us | House of Omotuns',
@@ -678,24 +720,50 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  // Update <title> and <meta name="description"> dynamically for every route
+  // Update <title> and OG/Twitter meta tags dynamically for every route & shared product
   useEffect(() => {
     if (typeof document === 'undefined') return;
+    const activeProduct =
+      route === 'product'
+        ? products.find((p) => p.id === selectedProductId) || products[0]
+        : undefined;
+
+    if (route === 'product' && activeProduct) {
+      const priceText = Math.max(0, Number(activeProduct.price) || 0).toLocaleString('en-NG');
+      const ogTitle = `${activeProduct.name} - ₦${priceText} | House of Omotuns`;
+      const ogDescription = getFullProductDescription(activeProduct);
+      const ogImage = toAbsoluteOgImageUrl(getReliableProductImage(activeProduct));
+      const ogUrl = `${CANONICAL_SITE_ORIGIN}/?product=${encodeURIComponent(activeProduct.id)}&buy_now=true`;
+
+      document.title = ogTitle;
+      setMetaContent('name', 'description', ogDescription);
+      setMetaContent('property', 'og:title', ogTitle);
+      setMetaContent('property', 'og:description', ogDescription);
+      setMetaContent('property', 'og:image', ogImage);
+      setMetaContent('property', 'og:url', ogUrl);
+      setMetaContent('name', 'twitter:title', ogTitle);
+      setMetaContent('name', 'twitter:description', ogDescription);
+      setMetaContent('name', 'twitter:image', ogImage);
+      return;
+    }
+
     const meta = ROUTE_META[route] || ROUTE_META.home;
+    const routePath = buildRoutePath(route, {
+      productId: route === 'product' ? selectedProductId ?? undefined : undefined,
+      blogSlug: route === 'blog' ? selectedBlogSlug : undefined,
+    });
+    const ogUrl = `${CANONICAL_SITE_ORIGIN}${routePath}`;
+
     document.title = meta.title;
-    const descEl = document.querySelector('meta[name="description"]');
-    if (descEl) {
-      descEl.setAttribute('content', meta.description);
-    }
-    const ogTitle = document.querySelector('meta[property="og:title"]');
-    if (ogTitle) {
-      ogTitle.setAttribute('content', meta.title);
-    }
-    const ogDesc = document.querySelector('meta[property="og:description"]');
-    if (ogDesc) {
-      ogDesc.setAttribute('content', meta.description);
-    }
-  }, [route]);
+    setMetaContent('name', 'description', meta.description);
+    setMetaContent('property', 'og:title', meta.title);
+    setMetaContent('property', 'og:description', meta.description);
+    setMetaContent('property', 'og:image', DEFAULT_OG_IMAGE);
+    setMetaContent('property', 'og:url', ogUrl);
+    setMetaContent('name', 'twitter:title', meta.title);
+    setMetaContent('name', 'twitter:description', meta.description);
+    setMetaContent('name', 'twitter:image', DEFAULT_OG_IMAGE);
+  }, [route, selectedProductId, selectedBlogSlug, products]);
 
   // Auth listener & user profile sync
   useEffect(() => {
@@ -825,10 +893,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const list = snap.docs
           .filter((d) => !DEMO_PRODUCT_IDS.has(d.id))
           .map((d) => {
-            const data = d.data() as Omit<Product, 'id'>;
+            const rawData = d.data() as Record<string, unknown>;
+            const data = rawData as Omit<Product, 'id'>;
             return {
               id: d.id,
               ...data,
+              videoUrl: extractProductVideoUrl(rawData),
               category: normalizeCategoryName(data.category),
             };
           });
@@ -984,10 +1054,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const prodList = prodSnap.docs
         .filter((d) => !DEMO_PRODUCT_IDS.has(d.id))
         .map((d) => {
-          const data = d.data() as Omit<Product, 'id'>;
+          const rawData = d.data() as Record<string, unknown>;
+          const data = rawData as Omit<Product, 'id'>;
           return {
             id: d.id,
             ...data,
+            videoUrl: extractProductVideoUrl(rawData),
             category: normalizeCategoryName(data.category),
           };
         });
@@ -1216,9 +1288,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           colors: computedColors.slice(0, 30),
           colorVariants: safeVariants,
           images: safeImages,
-          ...(typeof p.videoUrl === 'string' && p.videoUrl.trim()
-            ? { videoUrl: p.videoUrl.trim().slice(0, 500) }
-            : {}),
+          ...(() => {
+            const v = extractProductVideoUrl(p as unknown as Record<string, unknown>);
+            return v ? { videoUrl: v } : {};
+          })(),
           description: String(p.description || '').trim().slice(0, 2500),
           isFlashSale: Boolean(p.isFlashSale),
           isTrending: Boolean(p.isTrending),
@@ -2507,7 +2580,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         colors: computedColors.slice(0, 30),
         colorVariants: normalizedVariants.slice(0, 30),
         images: product.images.slice(0, 8),
-        ...(product.videoUrl ? { videoUrl: product.videoUrl.slice(0, 500) } : {}),
+        videoUrl: (product.videoUrl || '').trim().slice(0, 500),
         description: product.description.trim().slice(0, 2500),
         isFlashSale: Boolean(product.isFlashSale),
         isTrending: Boolean(product.isTrending),

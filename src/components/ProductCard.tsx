@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { Heart, ShoppingBag, Star, Trash2 } from 'lucide-react';
+import { Heart, Play, Share2, ShoppingBag, Star, Trash2 } from 'lucide-react';
 import { BRAND_LOGO_URL, Product } from '../types';
 import { useStore } from '../context/StoreContext';
 import { calcDiscountPercent, formatNaira } from '../utils/format';
 import { getFullProductDescription, getReliableProductImage } from '../utils/productCopy';
+import { triggerProductShare } from '../utils/share';
 import {
   getColorVariants,
   getProductTotalStock,
@@ -67,6 +68,11 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
     void toggleWishlist(product.id);
   };
 
+  const handleShareCard = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    void triggerProductShare(product.id, showToast);
+  };
+
   const primaryImage = getReliableProductImage(product);
   const richDescription = getFullProductDescription(product);
 
@@ -117,15 +123,35 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
           </span>
         ) : null}
 
-        {/* Wishlist Heart Button (>= 44px touch target) */}
-        <button
-          type="button"
-          onClick={handleToggleWish}
-          aria-label={isWishlisted ? `Remove ${product.name} from wishlist` : `Save ${product.name} to wishlist`}
-          className="absolute top-2 right-2 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full bg-white/95 backdrop-blur-sm text-[#0A0A0A] hover:text-[#EC4899] shadow-sm transition-colors cursor-pointer"
-        >
-          <Heart className={`w-4 h-4 ${isWishlisted ? 'fill-[#EC4899] text-[#EC4899]' : ''}`} />
-        </button>
+        {/* Top-Right Share (left) + Wishlist Heart (right) white circles */}
+        <div className="absolute top-2 right-2 flex items-center gap-1.5 z-10">
+          <button
+            type="button"
+            onClick={handleShareCard}
+            aria-label={`Share ${product.name}`}
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full bg-white/95 backdrop-blur-sm text-[#0A0A0A] hover:text-[#EC4899] shadow-sm transition-colors cursor-pointer"
+          >
+            <Share2 className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={handleToggleWish}
+            aria-label={isWishlisted ? `Remove ${product.name} from wishlist` : `Save ${product.name} to wishlist`}
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full bg-white/95 backdrop-blur-sm text-[#0A0A0A] hover:text-[#EC4899] shadow-sm transition-colors cursor-pointer"
+          >
+            <Heart className={`w-4 h-4 ${isWishlisted ? 'fill-[#EC4899] text-[#EC4899]' : ''}`} />
+          </button>
+        </div>
+
+        {/* Small Play Badge if Product Has Video */}
+        {Boolean(product.videoUrl?.trim()) && (
+          <span
+            aria-label="Includes product video"
+            className="absolute bottom-2.5 right-2.5 w-8 h-8 rounded-full bg-[#0A0A0A]/85 text-[#D4AF37] border border-[#D4AF37]/60 flex items-center justify-center shadow-sm pointer-events-none"
+          >
+            <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+          </span>
+        )}
       </div>
 
       {/* Product Metadata */}
