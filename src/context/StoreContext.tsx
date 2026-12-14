@@ -36,8 +36,10 @@ import {
 } from '../lib/firebase';
 import {
   SupabaseProductRow,
+  SupabasePromoRow,
   getSupabaseWriteClient,
   mapSupabaseRowToProduct,
+  mapSupabaseRowToPromo,
   supabase,
 } from '../lib/supabase';
 import {
@@ -50,6 +52,7 @@ import {
   Category,
   CategoryName,
   ColorVariant,
+  DEFAULT_PROMO_IMAGE,
   DeliveryMethod,
   Order,
   OrderItem,
@@ -57,6 +60,7 @@ import {
   PaymentMethod,
   PaymentStatus,
   Product,
+  PromoBanner,
   Review,
   ReviewStatus,
   StoreSettings,
@@ -78,7 +82,7 @@ import {
   normalizeStorePickupAddress,
 } from '../data/seedData';
 import { dispatchOrderConfirmationEmail } from '../utils/orderEmail';
-import { getFullProductDescription, getReliableProductImage } from '../utils/productCopy';
+import { getFullProductDescription } from '../utils/productCopy';
 import { sanitizeId } from '../utils/format';
 import {
   adjustProductStockForOrderItems,
@@ -92,15 +96,7 @@ import {
 } from '../utils/variants';
 
 const CANONICAL_SITE_ORIGIN = 'https://houseofomotuns.com';
-const DEFAULT_OG_IMAGE = `${CANONICAL_SITE_ORIGIN}/assets/aistudio/house-of-omotuns-logo_5c1c4840.jpg`;
-
-function toAbsoluteOgImageUrl(rawUrl?: string | null): string {
-  const clean = (rawUrl || '').trim();
-  if (!clean || clean.startsWith('data:')) return DEFAULT_OG_IMAGE;
-  if (/^https?:\/\//i.test(clean)) return clean;
-  if (clean.startsWith('/')) return `${CANONICAL_SITE_ORIGIN}${clean}`;
-  return DEFAULT_OG_IMAGE;
-}
+const DEFAULT_OG_IMAGE = `${CANONICAL_SITE_ORIGIN}/og-image.jpg`;
 
 function setMetaContent(attr: 'name' | 'property', key: string, content: string): void {
   if (typeof document === 'undefined') return;
@@ -149,6 +145,10 @@ interface StoreContextValue {
   products: Product[];
   categories: Category[];
   banner: Banner;
+  promos: PromoBanner[];
+  activePromo: PromoBanner;
+  activePromos: PromoBanner[];
+  promosTableMissing: boolean;
   settings: StoreSettings;
   reviews: Review[];
   orders: Order[];
@@ -215,6 +215,7 @@ interface StoreContextValue {
 
   // Admin Operations
   saveProduct: (product: Omit<Product, 'createdAt' | 'updatedAt'>, isNew: boolean) => Promise<void>;
+  saveProductsBulk: (products: Array<Omit<Product, 'createdAt' | 'updatedAt'>>) => Promise<number>;
   quickUpdateProductStock: (
     product: Product,
     nextColorVariants: ColorVariant[],
@@ -224,6 +225,11 @@ interface StoreContextValue {
   toggleProductVisibility: (product: Product) => Promise<void>;
   saveCategory: (category: Category) => Promise<void>;
   saveBanner: (banner: Banner) => Promise<void>;
+  refreshPromos: () => Promise<void>;
+  savePromo: (promo: PromoBanner) => Promise<boolean>;
+  savePromosBulk: (promos: PromoBanner[]) => Promise<number>;
+  togglePromoActive: (promo: PromoBanner) => Promise<void>;
+  deletePromo: (promoId: string) => Promise<void>;
   saveSettings: (settings: StoreSettings) => Promise<void>;
   updateOrderStatus: (
     orderId: string,
@@ -344,7 +350,7 @@ function parseLocationState(
   }
   if (lower === '/wishlist') return { route: 'wishlist', trackCode, trackEmail };
   if (lower === '/admin') return { route: 'admin', trackCode, trackEmail };
-  if (lower === '/admin/migrate') return { route: 'admin-migrate', trackCode, trackEmail };
+  if (lower === '/admin/migrate') return { route: 'home', trackCode, trackEmail };
   if (lower === '/about' || lower === '/about-us') {
     return { route: 'about', trackCode, trackEmail };
   }
@@ -556,6 +562,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [hasLoadedProducts, setHasLoadedProducts] = useState(false);
   const [categories, setCategories] = useState<Category[]>(DEFAULT_CATEGORIES);
   const [banner, setBanner] = useState<Banner>(DEFAULT_BANNER);
+  const [promos, setPromos] = useState<PromoBanner[]>([]);
+  const [promosTableMissing, setPromosTableMissing] = useState(false);
   const [settings, setSettings] = useState<StoreSettings>(DEFAULT_SETTINGS);
   const [reviews, setReviews] = useState<Review[]>([]);
   const [firestoreOrders, setFirestoreOrders] = useState<Order[]>([]);
@@ -590,6 +598,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const purgedStuckOrdersRef = useRef(false);
   const syncedPaystackOrdersRef = useRef<Set<string>>(new Set());
   const quotaHitRef = useRef(false);
+  const productsFetchGenRef = useRef(0);
+  const selectedProductIdRef = useRef<string | null>(selectedProductId);
+  selectedProductIdRef.current = selectedProductId;
 
   const dismissWelcomeModal = useCallback(() => {
     setShowWelcomeModal(false);
@@ -730,7 +741,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const priceText = Math.max(0, Number(activeProduct.price) || 0).toLocaleString('en-NG');
       const ogTitle = `${activeProduct.name} - ₦${priceText} | House of Omotuns`;
       const ogDescription = getFullProductDescription(activeProduct);
-      const ogImage = toAbsoluteOgImageUrl(getReliableProductImage(activeProduct));
+      const ogImage = DEFAULT_OG_IMAGE;
       const ogUrl = `${CANONICAL_SITE_ORIGIN}/?product=${encodeURIComponent(activeProduct.id)}&buy_now=true`;
 
       document.title = ogTitle;
@@ -871,25 +882,145 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   // Live Products Loader & Realtime Subscription from Supabase `products` table
   const fetchProductsFromSupabase = useCallback(async () => {
-    try {
-      const baseQuery = isAdmin
-        ? getSupabaseWriteClient().from('products').select('*')
-        : supabase.from('products').select('*').eq('is_active', true);
+    const gen = ++productsFetchGenRef.current;
+    const client = isAdmin ? getSupabaseWriteClient() : supabase;
 
-      const { data, error } = await baseQuery.order('created_at', { ascending: false });
-      if (error) {
-        console.error('Supabase products fetch error:', error);
+    try {
+      // Fetch lightweight ordered catalog metadata first (~19 KB) so Postgres never hits 57014
+      // statement timeout sorting/serializing ~14 MB of base64 images in a single unpaginated query.
+      const metaBase = isAdmin
+        ? client
+            .from('products')
+            .select(
+              'id,name,price,description,video_url,category,stock,is_active,created_at'
+            )
+        : client
+            .from('products')
+            .select(
+              'id,name,price,description,video_url,category,stock,is_active,created_at'
+            )
+            .eq('is_active', true);
+
+      const { data: metaData, error: metaError } = await metaBase.order('created_at', {
+        ascending: false,
+      });
+
+      if (gen !== productsFetchGenRef.current) return;
+
+      if (metaError) {
+        console.error('Supabase products fetch error:', metaError);
         return;
       }
-      const rows = Array.isArray(data) ? (data as SupabaseProductRow[]) : [];
-      const list = rows
-        .filter((row) => Boolean(row?.id) && !DEMO_PRODUCT_IDS.has(String(row.id)))
-        .map((row) => mapSupabaseRowToProduct(row));
-      setSupabaseProducts(list);
+
+      const lightRows = (
+        Array.isArray(metaData) ? (metaData as SupabaseProductRow[]) : []
+      ).filter((row) => Boolean(row?.id) && !DEMO_PRODUCT_IDS.has(String(row.id)));
+
+      if (lightRows.length === 0) {
+        setSupabaseProducts([]);
+        setHasLoadedProducts(true);
+        return;
+      }
+
+      const fetchChunkWithFallback = async (ids: string[]): Promise<SupabaseProductRow[]> => {
+        if (ids.length === 0 || gen !== productsFetchGenRef.current) return [];
+        const { data, error } = await client
+          .from('products')
+          .select(
+            'id,name,price,description,image_url,images,video_url,category,stock,is_active,created_at'
+          )
+          .in('id', ids);
+
+        if (!error) {
+          return Array.isArray(data) ? (data as SupabaseProductRow[]) : [];
+        }
+
+        if (ids.length > 1) {
+          const mid = Math.ceil(ids.length / 2);
+          const [left, right] = await Promise.all([
+            fetchChunkWithFallback(ids.slice(0, mid)),
+            fetchChunkWithFallback(ids.slice(mid)),
+          ]);
+          return [...left, ...right];
+        }
+
+        const { data: fallbackData, error: fallbackError } = await client
+          .from('products')
+          .select(
+            'id,name,price,description,image_url,video_url,category,stock,is_active,created_at'
+          )
+          .eq('id', ids[0]);
+
+        if (fallbackError) {
+          console.error(`Supabase product ${ids[0]} fetch error:`, fallbackError);
+          return [];
+        }
+        return Array.isArray(fallbackData) ? (fallbackData as SupabaseProductRow[]) : [];
+      };
+
+      const hydratedById = new Map<string, Product>();
+      const mergeIntoState = () => {
+        if (gen !== productsFetchGenRef.current) return;
+        setSupabaseProducts((prev) => {
+          const prevById = new Map(prev.map((p) => [p.id, p]));
+          return lightRows.map((light) => {
+            const id = String(light.id);
+            const hydrated = hydratedById.get(id);
+            if (hydrated) return hydrated;
+            const lightMapped = mapSupabaseRowToProduct(light);
+            const previous = prevById.get(id);
+            return previous && previous.images.length > 0
+              ? { ...lightMapped, images: previous.images }
+              : lightMapped;
+          });
+        });
+      };
+
+      const allIds = lightRows.map((r) => String(r.id));
+      const prioritySet = new Set<string>();
+      const activePid = selectedProductIdRef.current;
+      if (activePid && allIds.includes(activePid)) {
+        prioritySet.add(activePid);
+      }
+      for (const id of allIds) {
+        if (prioritySet.size >= 8) break;
+        prioritySet.add(id);
+      }
+
+      const priorityRows = await fetchChunkWithFallback(Array.from(prioritySet));
+      if (gen !== productsFetchGenRef.current) return;
+
+      for (const row of priorityRows) {
+        hydratedById.set(String(row.id), mapSupabaseRowToProduct(row));
+      }
+      mergeIntoState();
+      setHasLoadedProducts(true);
+
+      const remainingIds = allIds.filter((id) => !prioritySet.has(id));
+      const CHUNK_SIZE = 6;
+      const chunks: string[][] = [];
+      for (let i = 0; i < remainingIds.length; i += CHUNK_SIZE) {
+        chunks.push(remainingIds.slice(i, i + CHUNK_SIZE));
+      }
+
+      for (let i = 0; i < chunks.length; i += 2) {
+        if (gen !== productsFetchGenRef.current) return;
+        const batchPair = chunks.slice(i, i + 2);
+        const results = await Promise.all(batchPair.map((c) => fetchChunkWithFallback(c)));
+        if (gen !== productsFetchGenRef.current) return;
+        for (const rows of results) {
+          for (const row of rows) {
+            hydratedById.set(String(row.id), mapSupabaseRowToProduct(row));
+          }
+        }
+        mergeIntoState();
+      }
     } catch (err) {
       console.error('Supabase products fetch error:', err);
     } finally {
-      setHasLoadedProducts(true);
+      if (gen === productsFetchGenRef.current) {
+        setHasLoadedProducts(true);
+      }
     }
   }, [isAdmin]);
 
@@ -897,6 +1028,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     void fetchProductsFromSupabase();
 
     let channel: ReturnType<typeof supabase.channel> | null = null;
+    let realtimeTimer: ReturnType<typeof setTimeout> | null = null;
     try {
       channel = supabase
         .channel('public:products')
@@ -904,7 +1036,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           'postgres_changes',
           { event: '*', schema: 'public', table: 'products' },
           () => {
-            void fetchProductsFromSupabase();
+            if (realtimeTimer) clearTimeout(realtimeTimer);
+            realtimeTimer = setTimeout(() => {
+              void fetchProductsFromSupabase();
+            }, 1200);
           }
         )
         .subscribe();
@@ -913,11 +1048,80 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
 
     return () => {
+      if (realtimeTimer) clearTimeout(realtimeTimer);
       if (channel) {
         void supabase.removeChannel(channel);
       }
     };
   }, [fetchProductsFromSupabase]);
+
+  const activePromos = useMemo<PromoBanner[]>(() => {
+    const nowMs = Date.now();
+    const matches = promos.filter((p) => {
+      if (!p.isActive) return false;
+      if (p.startsAt) {
+        const startMs = Date.parse(p.startsAt);
+        if (!Number.isNaN(startMs) && nowMs < startMs) return false;
+      }
+      if (p.endsAt) {
+        const endMs = Date.parse(p.endsAt);
+        if (!Number.isNaN(endMs) && nowMs > endMs) return false;
+      }
+      return true;
+    });
+    if (matches.length > 0) return matches;
+    return [
+      {
+        id: 'default-free-delivery',
+        title: 'FREE DELIVERY on Orders Above ₦200,000',
+        subtitle:
+          'Shop curated fashion, kitchen appliances, beauty & kiddies essentials delivered across Nigeria.',
+        buttonText: 'Shop Now',
+        buttonLink: 'All',
+        imageUrl: DEFAULT_PROMO_IMAGE,
+        isActive: true,
+      },
+    ];
+  }, [promos]);
+
+  const activePromo = activePromos[0];
+
+  const fetchPromosFromSupabase = useCallback(async () => {
+    const client = isAdmin ? getSupabaseWriteClient() : supabase;
+    try {
+      const base = isAdmin
+        ? client.from('promos').select('*')
+        : client.from('promos').select('*').eq('is_active', true);
+
+      const { data, error } = await base.order('created_at', { ascending: false });
+      if (error) {
+        const errCode = String((error as { code?: string }).code || '');
+        const errMsg = String(error.message || '').toLowerCase();
+        if (
+          errCode === 'PGRST205' ||
+          errCode === '42P01' ||
+          errMsg.includes('does not exist') ||
+          errMsg.includes('schema cache')
+        ) {
+          setPromosTableMissing(true);
+          setPromos([]);
+          return;
+        }
+        console.warn('Supabase promos fetch warning:', error.message);
+        return;
+      }
+
+      setPromosTableMissing(false);
+      const rows = Array.isArray(data) ? (data as SupabasePromoRow[]) : [];
+      setPromos(rows.filter((r) => Boolean(r?.id)).map((r) => mapSupabaseRowToPromo(r)));
+    } catch {
+      // Silently keep default promo if network/table unavailable
+    }
+  }, [isAdmin]);
+
+  useEffect(() => {
+    void fetchPromosFromSupabase();
+  }, [fetchPromosFromSupabase]);
 
   // Live Settings, Categories, Banners, and Reviews Subscriptions from Firestore (cloud-synced across all devices)
   useEffect(() => {
@@ -2080,7 +2284,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             .from('products')
             .update({
               stock: updatedProduct.stock,
-              updated_at: new Date().toISOString(),
             })
             .eq('id', productId);
           if (error) {
@@ -2611,7 +2814,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         category: baseFields.category,
         stock: baseFields.stock,
         is_active: baseFields.isVisible,
-        updated_at: nowIso,
       };
 
       try {
@@ -2648,6 +2850,108 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [isAdmin, supabaseProducts, showToast]
   );
 
+  const saveProductsBulk = useCallback(
+    async (items: Array<Omit<Product, 'createdAt' | 'updatedAt'>>): Promise<number> => {
+      if (!isAdmin) {
+        showToast('Only the store admin can add products.', 'error');
+        throw new Error('Unauthorized');
+      }
+      const validItems = items.filter((p) => p.name.trim().length > 0);
+      if (validItems.length === 0) return 0;
+
+      const nowIso = new Date().toISOString();
+      const baseTs = Date.now();
+      const prepared: Product[] = [];
+      const payloads: Array<{
+        id: string;
+        name: string;
+        price: number;
+        description: string;
+        image_url: string;
+        images: string[];
+        video_url: string;
+        category: string;
+        stock: number;
+        is_active: boolean;
+      }> = [];
+
+      validItems.forEach((product, idx) => {
+        const id = sanitizeId(product.id || `prod_${baseTs}_${idx}`);
+        const cleanImages = (product.images || [])
+          .filter((img): img is string => typeof img === 'string' && img.trim().length > 0)
+          .slice(0, 8);
+        const images = cleanImages.length > 0 ? cleanImages : [BRAND_LOGO_URL];
+        const price = Math.max(0, Number(product.price) || 0);
+        const oldPrice = Math.max(0, Number(product.oldPrice || price) || 0);
+        const stock = Math.max(0, Math.floor(Number(product.stock) || 0));
+        const name = product.name.trim().slice(0, 120);
+        const description = (product.description || '').trim().slice(0, 2500);
+        const videoUrl = (product.videoUrl || '').trim().slice(0, 500);
+        const isVisible = product.isVisible !== false;
+
+        payloads.push({
+          id,
+          name,
+          price,
+          description,
+          image_url: images[0] || '',
+          images,
+          video_url: videoUrl,
+          category: product.category,
+          stock,
+          is_active: isVisible,
+        });
+
+        prepared.push({
+          id,
+          name,
+          category: product.category,
+          price,
+          oldPrice,
+          stock,
+          sizes: product.sizes?.length ? product.sizes.slice(0, 12) : ['One Size'],
+          colors: product.colors?.length ? product.colors.slice(0, 30) : ['Pink'],
+          colorVariants: normalizeColorVariants(product.colorVariants).slice(0, 30),
+          images,
+          videoUrl,
+          description,
+          isFlashSale: Boolean(product.isFlashSale),
+          isTrending: Boolean(product.isTrending ?? true),
+          isBestSeller: Boolean(product.isBestSeller),
+          isNewArrival: Boolean(product.isNewArrival ?? true),
+          isVisible,
+          ratingAvg: 5,
+          reviewCount: 0,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+      });
+
+      const writeClient = getSupabaseWriteClient();
+      const BATCH_SIZE = 5;
+      let savedCount = 0;
+
+      for (let i = 0; i < payloads.length; i += BATCH_SIZE) {
+        const chunk = payloads.slice(i, i + BATCH_SIZE);
+        const { error } = await writeClient.from('products').upsert(chunk, { onConflict: 'id' });
+        if (error) {
+          throw new Error(error.message || 'Could not save products.');
+        }
+        savedCount += chunk.length;
+      }
+
+      setSupabaseProducts((prev) => {
+        const existingMap = new Map(prev.map((p) => [p.id, p]));
+        prepared.forEach((p) => existingMap.set(p.id, p));
+        return [...prepared.filter((p) => !prev.some((old) => old.id === p.id)), ...prev.map((old) => existingMap.get(old.id) || old)];
+      });
+
+      showToast(`${savedCount} product${savedCount === 1 ? '' : 's'} added to store!`, 'success');
+      return savedCount;
+    },
+    [isAdmin, showToast]
+  );
+
   const quickUpdateProductStock = useCallback(
     async (product: Product, nextColorVariants: ColorVariant[], nextTotalStock: number) => {
       if (!isAdmin) {
@@ -2670,7 +2974,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           .from('products')
           .update({
             stock: computedStock,
-            updated_at: new Date().toISOString(),
           })
           .eq('id', product.id);
 
@@ -2745,7 +3048,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           .from('products')
           .update({
             is_active: nextActive,
-            updated_at: new Date().toISOString(),
           })
           .eq('id', product.id);
 
@@ -2817,6 +3119,243 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           return;
         }
         handleFirestoreError(error, OperationType.WRITE, `banners/${id}`);
+      }
+    },
+    [isAdmin, showToast]
+  );
+
+  const savePromo = useCallback(
+    async (nextPromo: PromoBanner): Promise<boolean> => {
+      if (!isAdmin) {
+        showToast('Only the store admin can edit promo banners.', 'error');
+        return false;
+      }
+      const id = sanitizeId(nextPromo.id || `promo_${Date.now()}`);
+      const nowIso = new Date().toISOString();
+      const basePayload = {
+        id,
+        title: nextPromo.title.trim().slice(0, 140),
+        subtitle: nextPromo.subtitle.trim().slice(0, 300),
+        button_text: nextPromo.buttonText.trim().slice(0, 40) || 'Shop Now',
+        button_link: nextPromo.buttonLink.trim().slice(0, 300) || 'All',
+        image_url: nextPromo.imageUrl.trim(),
+        is_active: Boolean(nextPromo.isActive),
+        created_at: nextPromo.createdAt || nowIso,
+      };
+      const extendedPayload = {
+        ...basePayload,
+        starts_at: nextPromo.startsAt?.trim() ? nextPromo.startsAt.trim() : null,
+        ends_at: nextPromo.endsAt?.trim() ? nextPromo.endsAt.trim() : null,
+      };
+
+      try {
+        const writeClient = getSupabaseWriteClient();
+        let { error } = await writeClient
+          .from('promos')
+          .upsert(extendedPayload, { onConflict: 'id' });
+
+        if (error && String((error as { code?: string }).code || '') === '42703') {
+          const fallbackRes = await writeClient
+            .from('promos')
+            .upsert(basePayload, { onConflict: 'id' });
+          error = fallbackRes.error;
+        }
+
+        if (error) {
+          const code = String((error as { code?: string }).code || '');
+          if (
+            code === 'PGRST205' ||
+            code === '42P01' ||
+            error.message.toLowerCase().includes('schema cache') ||
+            error.message.toLowerCase().includes('does not exist')
+          ) {
+            setPromosTableMissing(true);
+            showToast('Promo is loading...', 'info');
+            return false;
+          }
+          showToast(error.message || 'Could not save promo banner.', 'error');
+          return false;
+        }
+
+        setPromosTableMissing(false);
+        const saved: PromoBanner = {
+          ...nextPromo,
+          id,
+          title: basePayload.title,
+          subtitle: basePayload.subtitle,
+          buttonText: basePayload.button_text,
+          buttonLink: basePayload.button_link,
+          imageUrl: basePayload.image_url || DEFAULT_PROMO_IMAGE,
+          isActive: basePayload.is_active,
+          createdAt: basePayload.created_at,
+        };
+        setPromos((prev) => {
+          const exists = prev.some((p) => p.id === id);
+          return exists ? prev.map((p) => (p.id === id ? saved : p)) : [saved, ...prev];
+        });
+        showToast('Promo banner saved!', 'success');
+        return true;
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'Could not save promo banner.',
+          'error'
+        );
+        return false;
+      }
+    },
+    [isAdmin, showToast]
+  );
+
+  const savePromosBulk = useCallback(
+    async (items: PromoBanner[]): Promise<number> => {
+      if (!isAdmin) {
+        showToast('Only the store admin can add promo banners.', 'error');
+        return 0;
+      }
+      const validItems = items.filter((p) => p.title.trim().length > 0);
+      if (validItems.length === 0) return 0;
+
+      const baseTs = Date.now();
+      const basePayloads = validItems.map((p, idx) => ({
+        id: sanitizeId(p.id || `promo_${baseTs}_${idx}`),
+        title: p.title.trim().slice(0, 140),
+        subtitle: (p.subtitle || '').trim().slice(0, 300),
+        button_text: (p.buttonText || '').trim().slice(0, 40) || 'Shop Now',
+        button_link: (p.buttonLink || '').trim().slice(0, 300) || 'All',
+        image_url: (p.imageUrl || '').trim() || DEFAULT_PROMO_IMAGE,
+        is_active: p.isActive !== false,
+        created_at: p.createdAt || new Date(baseTs + idx).toISOString(),
+      }));
+      const extendedPayloads = basePayloads.map((bp, idx) => ({
+        ...bp,
+        starts_at: validItems[idx].startsAt?.trim() ? validItems[idx].startsAt?.trim() : null,
+        ends_at: validItems[idx].endsAt?.trim() ? validItems[idx].endsAt?.trim() : null,
+      }));
+
+      try {
+        const writeClient = getSupabaseWriteClient();
+        let { error } = await writeClient
+          .from('promos')
+          .upsert(extendedPayloads, { onConflict: 'id' });
+
+        if (error && String((error as { code?: string }).code || '') === '42703') {
+          const fallbackRes = await writeClient
+            .from('promos')
+            .upsert(basePayloads, { onConflict: 'id' });
+          error = fallbackRes.error;
+        }
+
+        if (error) {
+          const code = String((error as { code?: string }).code || '');
+          if (
+            code === 'PGRST205' ||
+            code === '42P01' ||
+            error.message.toLowerCase().includes('schema cache') ||
+            error.message.toLowerCase().includes('does not exist')
+          ) {
+            setPromosTableMissing(true);
+            showToast('Promo is loading...', 'info');
+            return 0;
+          }
+          showToast(error.message || 'Could not save promo banners.', 'error');
+          return 0;
+        }
+
+        setPromosTableMissing(false);
+        const savedPromos: PromoBanner[] = basePayloads.map((bp, idx) => ({
+          ...validItems[idx],
+          id: bp.id,
+          title: bp.title,
+          subtitle: bp.subtitle,
+          buttonText: bp.button_text,
+          buttonLink: bp.button_link,
+          imageUrl: bp.image_url,
+          isActive: bp.is_active,
+          createdAt: bp.created_at,
+        }));
+
+        setPromos((prev) => {
+          const map = new Map(prev.map((item) => [item.id, item]));
+          savedPromos.forEach((sp) => map.set(sp.id, sp));
+          return [...savedPromos.filter((sp) => !prev.some((o) => o.id === sp.id)), ...prev.map((o) => map.get(o.id) || o)];
+        });
+        showToast(`${savedPromos.length} promo banner${savedPromos.length === 1 ? '' : 's'} saved!`, 'success');
+        return savedPromos.length;
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'Could not save promo banners.',
+          'error'
+        );
+        return 0;
+      }
+    },
+    [isAdmin, showToast]
+  );
+
+  const togglePromoActive = useCallback(
+    async (promo: PromoBanner) => {
+      if (!isAdmin) {
+        showToast('Only the store admin can update promo banners.', 'error');
+        return;
+      }
+      const nextActive = !promo.isActive;
+      try {
+        const writeClient = getSupabaseWriteClient();
+        const { error } = await writeClient
+          .from('promos')
+          .update({ is_active: nextActive })
+          .eq('id', promo.id);
+
+        if (error) {
+          const code = String((error as { code?: string }).code || '');
+          if (code === 'PGRST205' || code === '42P01') {
+            setPromosTableMissing(true);
+            showToast('Promo is loading...', 'info');
+            return;
+          }
+          showToast(error.message || 'Could not toggle promo status.', 'error');
+          return;
+        }
+        setPromos((prev) =>
+          prev.map((p) => (p.id === promo.id ? { ...p, isActive: nextActive } : p))
+        );
+        showToast(nextActive ? 'Promo activated' : 'Promo turned off', 'info');
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'Could not update promo status.',
+          'error'
+        );
+      }
+    },
+    [isAdmin, showToast]
+  );
+
+  const deletePromo = useCallback(
+    async (promoId: string) => {
+      if (!isAdmin) {
+        showToast('Only the store admin can delete promo banners.', 'error');
+        return;
+      }
+      try {
+        const writeClient = getSupabaseWriteClient();
+        const { error } = await writeClient.from('promos').delete().eq('id', promoId);
+        if (error) {
+          const code = String((error as { code?: string }).code || '');
+          if (code === 'PGRST205' || code === '42P01') {
+            setPromosTableMissing(true);
+            showToast('Promo is loading...', 'info');
+            return;
+          }
+          showToast(error.message || 'Could not delete promo banner.', 'error');
+          return;
+        }
+        setPromos((prev) => prev.filter((p) => p.id !== promoId));
+        showToast('Promo banner deleted', 'info');
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'Could not delete promo banner.',
+          'error'
+        );
       }
     },
     [isAdmin, showToast]
@@ -3123,6 +3662,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     products,
     categories,
     banner,
+    promos,
+    activePromo,
+    activePromos,
+    promosTableMissing,
     settings,
     reviews,
     orders,
@@ -3165,11 +3708,17 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     deleteReview,
     fetchAllReviews,
     saveProduct,
+    saveProductsBulk,
     quickUpdateProductStock,
     deleteProduct,
     toggleProductVisibility,
     saveCategory,
     saveBanner,
+    refreshPromos: fetchPromosFromSupabase,
+    savePromo,
+    savePromosBulk,
+    togglePromoActive,
+    deletePromo,
     saveSettings,
     updateOrderStatus,
     fetchAllCustomers,

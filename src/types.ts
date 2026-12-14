@@ -157,6 +157,19 @@ export interface Banner {
   isActive: boolean;
 }
 
+export interface PromoBanner {
+  id: string;
+  title: string;
+  subtitle: string;
+  buttonText: string;
+  buttonLink: string;
+  imageUrl: string;
+  startsAt?: string;
+  endsAt?: string;
+  isActive: boolean;
+  createdAt?: string;
+}
+
 export interface StoreSettings {
   storeName: string;
   slogan: string;
@@ -279,3 +292,4 @@ import { BRAND_ASSETS } from './data/brandAssets';
 export const ADMIN_EMAIL = 'houseofomotuns@gmail.com';
 export const BRAND_LOGO_URL = '/assets/aistudio/house-of-omotuns-logo_5c1c4840.jpg';
 export const HERO_LOGO_URL = BRAND_ASSETS.logoLightPink;
+export const DEFAULT_PROMO_IMAGE = '/src/assets/images/promo_banner_vip_edit_1797283659505.jpg';

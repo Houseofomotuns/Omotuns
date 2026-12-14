@@ -1,5 +1,5 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { Product, normalizeCategoryName } from '../types';
+import { DEFAULT_PROMO_IMAGE, Product, PromoBanner, normalizeCategoryName } from '../types';
 
 const env = (import.meta as { env?: Record<string, string | undefined> }).env || {};
 
@@ -99,5 +99,33 @@ export function mapSupabaseRowToProduct(row: SupabaseProductRow): Product {
     reviewCount: 0,
     createdAt: row.created_at || undefined,
     updatedAt: row.updated_at || undefined,
+  };
+}
+
+export interface SupabasePromoRow {
+  id: string;
+  title?: string | null;
+  subtitle?: string | null;
+  button_text?: string | null;
+  button_link?: string | null;
+  image_url?: string | null;
+  starts_at?: string | null;
+  ends_at?: string | null;
+  is_active?: boolean | null;
+  created_at?: string | null;
+}
+
+export function mapSupabaseRowToPromo(row: SupabasePromoRow): PromoBanner {
+  return {
+    id: String(row.id),
+    title: String(row.title || '').trim() || 'FREE DELIVERY on Orders Above ₦200,000',
+    subtitle: String(row.subtitle || '').trim(),
+    buttonText: String(row.button_text || '').trim() || 'Shop Now',
+    buttonLink: String(row.button_link || '').trim() || 'All',
+    imageUrl: String(row.image_url || '').trim() || DEFAULT_PROMO_IMAGE,
+    startsAt: typeof row.starts_at === 'string' && row.starts_at.trim() ? row.starts_at.trim() : undefined,
+    endsAt: typeof row.ends_at === 'string' && row.ends_at.trim() ? row.ends_at.trim() : undefined,
+    isActive: row.is_active !== false,
+    createdAt: row.created_at || undefined,
   };
 }

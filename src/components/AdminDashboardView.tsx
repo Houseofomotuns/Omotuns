@@ -18,6 +18,7 @@ import {
   LayoutDashboard,
   Lock,
   Mail,
+  Megaphone,
   MessageSquare,
   Package,
   Play,
@@ -35,7 +36,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { MigrationResult, useStore } from '../context/StoreContext';
+import { useStore } from '../context/StoreContext';
 import {
   MAX_PRODUCT_VIDEO_BYTES,
   compressImageToDataUrl,
@@ -51,10 +52,12 @@ import {
   CategoryName,
   ColorSizeStock,
   ColorVariant,
+  DEFAULT_PROMO_IMAGE,
   Order,
   OrderStatus,
   PaymentStatus,
   Product,
+  PromoBanner,
   StoreSettings,
   normalizeCategoryName,
 } from '../types';
@@ -76,6 +79,7 @@ type AdminTab =
   | 'orders'
   | 'reviews'
   | 'categories'
+  | 'promos'
   | 'banners'
   | 'customers'
   | 'settings';
@@ -111,6 +115,78 @@ function dataUrlToBlob(dataUrl: string): Blob | null {
   }
 }
 
+interface BulkProductDraft {
+  key: string;
+  name: string;
+  price: string;
+  oldPrice: string;
+  category: CategoryName;
+  stock: string;
+  sizes: string;
+  colors: string;
+  description: string;
+  imageUrl: string;
+}
+
+interface BulkPromoDraft {
+  key: string;
+  title: string;
+  subtitle: string;
+  buttonText: string;
+  buttonLink: string;
+  imageUrl: string;
+  isActive: boolean;
+}
+
+function titleFromFilename(filename: string): string {
+  const base = filename.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+  if (!base) return 'New Item';
+  return base
+    .split(/\s+/)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ')
+    .slice(0, 120);
+}
+
+function parseCsvRows(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          cell += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cell += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(cell.trim());
+      cell = '';
+    } else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && text[i + 1] === '\n') i++;
+      row.push(cell.trim());
+      if (row.some((c) => c.length > 0)) rows.push(row);
+      row = [];
+      cell = '';
+    } else {
+      cell += ch;
+    }
+  }
+  row.push(cell.trim());
+  if (row.some((c) => c.length > 0)) rows.push(row);
+  return rows;
+}
+
 const EMPTY_PRODUCT: Omit<Product, 'createdAt' | 'updatedAt'> = {
   id: '',
   name: '',
@@ -141,6 +217,8 @@ export const AdminDashboardView: React.FC = () => {
     orders,
     reviews,
     banner,
+    promos,
+    promosTableMissing,
     settings,
     allCustomers,
     fetchAllCustomers,
@@ -148,26 +226,26 @@ export const AdminDashboardView: React.FC = () => {
     moderateReview,
     deleteReview,
     saveProduct,
+    saveProductsBulk,
     quickUpdateProductStock,
     deleteProduct,
     toggleProductVisibility,
     saveCategory,
     saveBanner,
+    savePromo,
+    savePromosBulk,
+    togglePromoActive,
+    deletePromo,
     saveSettings,
     updateOrderStatus,
     verifyBankTransferOrder,
     verifyAndConfirmOrder,
     rejectBankTransferReceipt,
     sendOrderConfirmationEmail,
-    syncFromFirestore,
-    syncingFromCloud,
-    migrateLocalDataToFirestore,
-    migratingToCloud,
     navigate,
     showToast,
   } = useStore();
 
-  const [migrationSummary, setMigrationSummary] = useState<MigrationResult | null>(null);
   const [tab, setTab] = useState<AdminTab>('overview');
   const [orderFilter, setOrderFilter] = useState<
     | 'All'
@@ -215,6 +293,33 @@ export const AdminDashboardView: React.FC = () => {
 
   const [inspectOrder, setInspectOrder] = useState<Order | null>(null);
   const [bannerDraft, setBannerDraft] = useState<Banner>(banner);
+  const [promoDraft, setPromoDraft] = useState<PromoBanner>({
+    id: '',
+    title: 'FREE DELIVERY on Orders Above ₦200,000',
+    subtitle:
+      'Shop curated fashion, kitchen appliances, beauty & kiddies essentials delivered across Nigeria.',
+    buttonText: 'Shop Now',
+    buttonLink: 'All',
+    imageUrl: DEFAULT_PROMO_IMAGE,
+    startsAt: '',
+    endsAt: '',
+    isActive: true,
+  });
+  const [savingPromo, setSavingPromo] = useState(false);
+  const [uploadingPromoImg, setUploadingPromoImg] = useState(false);
+  const [confirmDeletePromoId, setConfirmDeletePromoId] = useState<string | null>(null);
+  const [bulkPromoDrafts, setBulkPromoDrafts] = useState<BulkPromoDraft[]>([]);
+  const [uploadingBulkPromos, setUploadingBulkPromos] = useState(false);
+  const [savingBulkPromos, setSavingBulkPromos] = useState(false);
+
+  const [bulkProductsOpen, setBulkProductsOpen] = useState(false);
+  const [bulkProductsDraft, setBulkProductsDraft] = useState<BulkProductDraft[]>([]);
+  const [bulkDefaultCategory, setBulkDefaultCategory] = useState<CategoryName>('Fashion & Accessories');
+  const [bulkDefaultPrice, setBulkDefaultPrice] = useState('25000');
+  const [bulkDefaultStock, setBulkDefaultStock] = useState('10');
+  const [uploadingBulkProductImgs, setUploadingBulkProductImgs] = useState(false);
+  const [savingBulkProducts, setSavingBulkProducts] = useState(false);
+
   const [settingsDraft, setSettingsDraft] = useState<StoreSettings>(settings);
   const [editingCat, setEditingCat] = useState<Category | null>(null);
 
@@ -675,12 +780,354 @@ export const AdminDashboardView: React.FC = () => {
     }
   };
 
+  const resetPromoDraft = () => {
+    setPromoDraft({
+      id: '',
+      title: '',
+      subtitle: '',
+      buttonText: 'Shop Now',
+      buttonLink: 'All',
+      imageUrl: DEFAULT_PROMO_IMAGE,
+      startsAt: '',
+      endsAt: '',
+      isActive: true,
+    });
+  };
+
+  const toLocalDateTimeInput = (iso?: string): string => {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(
+      d.getHours()
+    )}:${pad(d.getMinutes())}`;
+  };
+
+  const handlePromoImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadingPromoImg(true);
+    try {
+      const compressed = await compressImageToDataUrl(file, 720, 0.82);
+      setPromoDraft((prev) => ({ ...prev, imageUrl: compressed }));
+      showToast('Promo image attached — click Save Promo Banner to publish', 'info');
+    } catch {
+      showToast('Could not read promo image file.', 'error');
+    } finally {
+      setUploadingPromoImg(false);
+    }
+  };
+
+  const handleSavePromoSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!promoDraft.title.trim()) {
+      showToast('Promo title is required.', 'error');
+      return;
+    }
+    setSavingPromo(true);
+    try {
+      const startsAtIso =
+        promoDraft.startsAt && promoDraft.startsAt.trim()
+          ? new Date(promoDraft.startsAt).toISOString()
+          : '';
+      const endsAtIso =
+        promoDraft.endsAt && promoDraft.endsAt.trim()
+          ? new Date(promoDraft.endsAt).toISOString()
+          : '';
+      const ok = await savePromo({
+        ...promoDraft,
+        startsAt: startsAtIso || undefined,
+        endsAt: endsAtIso || undefined,
+      });
+      if (ok && !promoDraft.id) {
+        resetPromoDraft();
+      }
+    } finally {
+      setSavingPromo(false);
+    }
+  };
+
+  const handleBulkPromoImagesSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0) return;
+    setUploadingBulkPromos(true);
+    try {
+      const nextItems: BulkPromoDraft[] = [];
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        const compressed = await compressImageToDataUrl(f, 720, 0.82);
+        nextItems.push({
+          key: `bp_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
+          title: titleFromFilename(f.name) || `Special Promo ${i + 1}`,
+          subtitle: 'Limited time offer — shop smart & live stylish.',
+          buttonText: 'Shop Now',
+          buttonLink: 'All',
+          imageUrl: compressed,
+          isActive: true,
+        });
+      }
+      setBulkPromoDrafts((prev) => [...prev, ...nextItems]);
+      showToast(`${nextItems.length} promo image${nextItems.length > 1 ? 's' : ''} ready below`, 'success');
+    } catch {
+      showToast('Could not read selected promo images.', 'error');
+    } finally {
+      setUploadingBulkPromos(false);
+    }
+  };
+
+  const handlePublishBulkPromos = async () => {
+    if (bulkPromoDrafts.length === 0 || savingBulkPromos) return;
+    const ready = bulkPromoDrafts.filter((d) => d.title.trim().length > 0);
+    if (ready.length === 0) {
+      showToast('Please enter a title for at least one promo.', 'error');
+      return;
+    }
+    setSavingBulkPromos(true);
+    try {
+      const saved = await savePromosBulk(
+        ready.map((item, idx) => ({
+          id: `promo_${Date.now()}_${idx}`,
+          title: item.title.trim(),
+          subtitle: item.subtitle.trim(),
+          buttonText: item.buttonText.trim() || 'Shop Now',
+          buttonLink: item.buttonLink.trim() || 'All',
+          imageUrl: item.imageUrl || DEFAULT_PROMO_IMAGE,
+          isActive: item.isActive,
+        }))
+      );
+      if (saved > 0) {
+        setBulkPromoDrafts([]);
+      }
+    } finally {
+      setSavingBulkPromos(false);
+    }
+  };
+
+  const createEmptyBulkCard = (overrides?: Partial<BulkProductDraft>): BulkProductDraft => ({
+    key: `bulk_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    name: '',
+    price: bulkDefaultPrice || '25000',
+    oldPrice: '',
+    category: bulkDefaultCategory,
+    stock: bulkDefaultStock || '10',
+    sizes: 'S, M, L, XL',
+    colors: 'Pink, Black, White',
+    description: 'Curated luxury piece from House of Omotuns.',
+    imageUrl: '',
+    ...overrides,
+  });
+
+  const openBulkProductsModal = () => {
+    if (bulkProductsDraft.length === 0) {
+      setBulkProductsDraft([createEmptyBulkCard()]);
+    }
+    setBulkProductsOpen(true);
+  };
+
+  const handleBulkProductImagesSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0) return;
+    setUploadingBulkProductImgs(true);
+    try {
+      const createdCards: BulkProductDraft[] = [];
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        const url = await uploadProductImage(file, `bulk_${Date.now()}_${i}`);
+        createdCards.push(
+          createEmptyBulkCard({
+            name: titleFromFilename(file.name),
+            imageUrl: url,
+          })
+        );
+      }
+      setBulkProductsDraft((prev) => {
+        const cleaned = prev.filter((item) => item.name.trim() !== '' || item.imageUrl.trim() !== '');
+        return [...cleaned, ...createdCards];
+      });
+      showToast(`${createdCards.length} product card${createdCards.length > 1 ? 's' : ''} created from photos`, 'success');
+    } catch {
+      showToast('Could not process one or more product images.', 'error');
+    } finally {
+      setUploadingBulkProductImgs(false);
+    }
+  };
+
+  const handleBulkSingleCardImageUpload = async (
+    cardKey: string,
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadingBulkProductImgs(true);
+    try {
+      const url = await uploadProductImage(file, cardKey);
+      setBulkProductsDraft((prev) =>
+        prev.map((c) => (c.key === cardKey ? { ...c, imageUrl: url, name: c.name || titleFromFilename(file.name) } : c))
+      );
+    } catch {
+      showToast('Could not upload photo.', 'error');
+    } finally {
+      setUploadingBulkProductImgs(false);
+    }
+  };
+
+  const handleBulkCsvUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const rows = parseCsvRows(text);
+      if (rows.length === 0) {
+        showToast('CSV file is empty.', 'error');
+        return;
+      }
+      const headerLower = rows[0].map((h) => h.toLowerCase().replace(/[^a-z0-9_]/g, ''));
+      const hasHeader =
+        headerLower.includes('name') ||
+        headerLower.includes('title') ||
+        headerLower.includes('price');
+      const dataRows = hasHeader ? rows.slice(1) : rows;
+      const colIndex = (aliases: string[], fallbackIdx: number) => {
+        if (!hasHeader) return fallbackIdx;
+        const found = headerLower.findIndex((h) => aliases.includes(h));
+        return found >= 0 ? found : fallbackIdx;
+      };
+
+      const nameIdx = colIndex(['name', 'productname', 'title'], 0);
+      const priceIdx = colIndex(['price', 'amount', 'ngn'], 1);
+      const oldPriceIdx = colIndex(['oldprice', 'old_price', 'compareprice'], 2);
+      const catIdx = colIndex(['category', 'cat'], 3);
+      const stockIdx = colIndex(['stock', 'qty', 'quantity'], 4);
+      const descIdx = colIndex(['description', 'desc'], 5);
+      const imgIdx = colIndex(['imageurl', 'image_url', 'image', 'photo'], 6);
+      const sizesIdx = colIndex(['sizes', 'size'], 7);
+      const colorsIdx = colIndex(['colors', 'color'], 8);
+
+      const imported: BulkProductDraft[] = dataRows
+        .map((cols, idx) => {
+          const name = (cols[nameIdx] || '').trim();
+          if (!name) return null;
+          const rawPrice = (cols[priceIdx] || '').replace(/[^0-9.]/g, '');
+          const rawOld = (cols[oldPriceIdx] || '').replace(/[^0-9.]/g, '');
+          const rawStock = (cols[stockIdx] || '').replace(/[^0-9]/g, '');
+          return {
+            key: `csv_${Date.now()}_${idx}`,
+            name,
+            price: rawPrice || bulkDefaultPrice || '25000',
+            oldPrice: rawOld || '',
+            category: normalizeCategoryName(cols[catIdx] || bulkDefaultCategory),
+            stock: rawStock || bulkDefaultStock || '10',
+            description: (cols[descIdx] || '').trim() || 'Curated luxury piece from House of Omotuns.',
+            imageUrl: (cols[imgIdx] || '').trim(),
+            sizes: (cols[sizesIdx] || '').trim() || 'S, M, L, XL',
+            colors: (cols[colorsIdx] || '').trim() || 'Pink, Black, White',
+          };
+        })
+        .filter((x): x is BulkProductDraft => Boolean(x));
+
+      if (imported.length === 0) {
+        showToast('No product rows found in CSV.', 'error');
+        return;
+      }
+
+      setBulkProductsDraft((prev) => {
+        const cleaned = prev.filter((item) => item.name.trim() !== '' || item.imageUrl.trim() !== '');
+        return [...cleaned, ...imported];
+      });
+      showToast(`Loaded ${imported.length} products from CSV — review and publish!`, 'success');
+    } catch {
+      showToast('Could not read CSV file.', 'error');
+    }
+  };
+
+  const handleDownloadSampleCsv = () => {
+    const sample = [
+      'name,price,old_price,category,stock,description,image_url,sizes,colors',
+      '"Blush Leather Handbag",35000,45000,"Fashion & Accessories",12,"Structured blush handbag with gold clasp","",One Size,"Blush Pink,Black"',
+      '"Digital Air Fryer 6L",68000,79000,"Home & Kitchen Utensils & Appliances",8,"Oil-free digital touchscreen air fryer","",6L,"Black,Gold"',
+    ].join('\n');
+    const blob = new Blob([sample], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'house_of_omotuns_bulk_products_template.csv';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const handlePublishBulkProducts = async () => {
+    if (savingBulkProducts || uploadingBulkProductImgs) return;
+    const valid = bulkProductsDraft.filter((c) => c.name.trim().length > 0);
+    if (valid.length === 0) {
+      showToast('Add at least one product with a name first.', 'error');
+      return;
+    }
+    setSavingBulkProducts(true);
+    try {
+      const payload: Array<Omit<Product, 'createdAt' | 'updatedAt'>> = valid.map((c, idx) => {
+        const priceNum = Math.max(0, Number(c.price) || 0);
+        const oldNum = c.oldPrice.trim() ? Math.max(priceNum, Number(c.oldPrice) || priceNum) : priceNum;
+        const stockNum = Math.max(0, Math.floor(Number(c.stock) || 0));
+        const sizes = c.sizes
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const colors = c.colors
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        return {
+          id: `prod_${Date.now()}_${idx}`,
+          name: c.name.trim(),
+          category: c.category,
+          price: priceNum,
+          oldPrice: oldNum,
+          stock: stockNum,
+          sizes: sizes.length > 0 ? sizes : ['One Size'],
+          colors: colors.length > 0 ? colors : ['Pink'],
+          colorVariants: [],
+          images: c.imageUrl.trim() ? [c.imageUrl.trim()] : [BRAND_LOGO_URL],
+          videoUrl: '',
+          description: c.description.trim() || 'Curated luxury piece from House of Omotuns.',
+          isFlashSale: c.category === 'Flash Deals',
+          isTrending: true,
+          isBestSeller: false,
+          isNewArrival: true,
+          isVisible: true,
+          ratingAvg: 5,
+          reviewCount: 0,
+        };
+      });
+      await saveProductsBulk(payload);
+      setBulkProductsOpen(false);
+      setBulkProductsDraft([]);
+      setTab('products');
+    } catch {
+      // Error surfaced via toast
+    } finally {
+      setSavingBulkProducts(false);
+    }
+  };
+
   const navItems = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
     { id: 'products', label: `Products (${products.length})`, icon: Package },
     { id: 'orders', label: `Orders (${orders.length})`, icon: ShoppingBag },
     { id: 'reviews', label: `Reviews (${reviews.length})`, icon: Star },
     { id: 'categories', label: 'Categories', icon: FolderKanban },
+    {
+      id: 'promos',
+      label: promos.length > 0 ? `Promo Banners (${promos.length})` : 'Promo Banners',
+      icon: Megaphone,
+    },
     { id: 'banners', label: 'Hero Banner', icon: ImageIcon },
     { id: 'customers', label: 'Customers', icon: Users },
     { id: 'settings', label: 'Settings', icon: SettingsIcon },
@@ -755,67 +1202,26 @@ export const AdminDashboardView: React.FC = () => {
               </div>
             </div>
             {isAdmin && (
-              <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2.5 w-full sm:w-auto">
+              <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
                 <button
                   type="button"
-                  onClick={() => navigate('admin-migrate')}
-                  className="min-h-[44px] px-3 sm:px-4 py-2.5 rounded-xl bg-[#0A0A0A] text-[#D4AF37] border border-[#D4AF37]/60 text-xs font-semibold hover:bg-[#18181B] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  onClick={openBulkProductsModal}
+                  className="min-h-[44px] px-3.5 sm:px-4 py-2.5 rounded-xl bg-[#0A0A0A] text-[#D4AF37] border border-[#D4AF37]/60 text-xs sm:text-sm font-semibold hover:bg-[#18181B] inline-flex items-center justify-center gap-1.5 cursor-pointer"
                 >
-                  <Upload className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">Migrate to Supabase</span>
+                  <Upload className="w-4 h-4 shrink-0" />
+                  <span>Add Multiple Products</span>
                 </button>
-                <div className="grid grid-cols-2 sm:flex items-center gap-2.5">
-                  <button
-                    type="button"
-                    disabled={syncingFromCloud}
-                    onClick={() => void syncFromFirestore()}
-                    className="min-h-[44px] px-3 sm:px-4 py-2.5 rounded-xl border border-[#D4AF37]/50 text-xs font-semibold text-[#0A0A0A] hover:bg-[#FFF1F2] disabled:opacity-60 inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 text-[#9A7210] shrink-0 ${syncingFromCloud ? 'animate-spin' : ''}`} />
-                    <span className="truncate">{syncingFromCloud ? 'Syncing...' : 'Sync Settings'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={openAddProduct}
-                    className="min-h-[44px] px-3 sm:px-4 py-2.5 rounded-xl bg-[#EC4899] text-white text-xs sm:text-sm font-semibold hover:bg-[#D4AF37] hover:text-[#0A0A0A] transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <Plus className="w-4 h-4 shrink-0" />
-                    <span>Add Product</span>
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={openAddProduct}
+                  className="min-h-[44px] px-3.5 sm:px-4 py-2.5 rounded-xl bg-[#EC4899] text-white text-xs sm:text-sm font-semibold hover:bg-[#D4AF37] hover:text-[#0A0A0A] transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4 shrink-0" />
+                  <span>Add Product</span>
+                </button>
               </div>
             )}
           </div>
-
-          {isAdmin && migrationSummary && (
-            <div className="mt-4 rounded-2xl bg-emerald-50 border border-emerald-200 p-4 flex items-start justify-between gap-3">
-              <div className="flex items-start gap-2.5">
-                <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
-                <div className="text-xs sm:text-sm text-emerald-950 space-y-1">
-                  <p className="font-bold">
-                    Migrated {migrationSummary.migratedProducts} Products, {migrationSummary.migratedOrders} Orders to Cloud Successfully
-                  </p>
-                  <p className="text-xs text-emerald-800">
-                    Reviews migrated: {migrationSummary.migratedReviews}
-                    {migrationSummary.migratedSettings ? ' · Store Settings migrated' : ''}
-                    {(migrationSummary.skippedProducts > 0 ||
-                      migrationSummary.skippedOrders > 0 ||
-                      migrationSummary.skippedReviews > 0) &&
-                      ` · Skipped existing duplicates (${migrationSummary.skippedProducts} products, ${migrationSummary.skippedOrders} orders, ${migrationSummary.skippedReviews} reviews)`}
-                    {' · '}Local phone backup kept safe.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setMigrationSummary(null)}
-                aria-label="Dismiss migration summary"
-                className="p-1 rounded-lg text-emerald-800 hover:bg-emerald-100 shrink-0 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          )}
 
           {/* Mobile / Tablet Admin Navigation Tabs */}
           <div className="lg:hidden flex items-center gap-2 mt-4 mb-5 overflow-x-auto pb-1">
@@ -987,14 +1393,24 @@ export const AdminDashboardView: React.FC = () => {
       {tab === 'products' && (
         <div className="mt-4 sm:mt-6 space-y-4">
           {isAdmin && (
-            <button
-              type="button"
-              onClick={openAddProduct}
-              className="w-full md:hidden min-h-[48px] px-4 rounded-2xl bg-[#EC4899] text-white text-sm font-bold inline-flex items-center justify-center gap-2 shadow-sm active:scale-[0.99]"
-            >
-              <Plus className="w-5 h-5" />
-              <span>Add New Product</span>
-            </button>
+            <div className="grid grid-cols-2 md:flex md:items-center gap-2.5">
+              <button
+                type="button"
+                onClick={openAddProduct}
+                className="min-h-[46px] px-4 rounded-2xl bg-[#EC4899] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 shadow-sm hover:bg-[#D4AF37] hover:text-[#0A0A0A] transition-colors cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Add Product</span>
+              </button>
+              <button
+                type="button"
+                onClick={openBulkProductsModal}
+                className="min-h-[46px] px-4 rounded-2xl bg-[#0A0A0A] text-[#D4AF37] border border-[#D4AF37]/60 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 shadow-sm hover:bg-zinc-900 transition-colors cursor-pointer"
+              >
+                <Upload className="w-4 h-4" />
+                <span>Add Multiple Products</span>
+              </button>
+            </div>
           )}
 
           {products.length === 0 ? (
@@ -1007,18 +1423,28 @@ export const AdminDashboardView: React.FC = () => {
                   No products in your store yet
                 </h2>
                 <p className="text-xs sm:text-sm text-zinc-500 mt-1 max-w-md mx-auto">
-                  All demo products have been removed. Add your real House of Omotuns products whenever you are ready.
+                  Add a single item or upload multiple product photos or a CSV at once.
                 </p>
               </div>
               {isAdmin && (
-                <button
-                  type="button"
-                  onClick={openAddProduct}
-                  className="min-h-[46px] px-6 rounded-xl bg-[#EC4899] text-white text-sm font-semibold hover:bg-[#D4AF37] hover:text-[#0A0A0A] transition-colors inline-flex items-center gap-2 cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>Add Your First Product</span>
-                </button>
+                <div className="flex flex-wrap items-center justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={openAddProduct}
+                    className="min-h-[46px] px-6 rounded-xl bg-[#EC4899] text-white text-sm font-semibold hover:bg-[#D4AF37] hover:text-[#0A0A0A] transition-colors inline-flex items-center gap-2 cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Add Your First Product</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={openBulkProductsModal}
+                    className="min-h-[46px] px-6 rounded-xl bg-[#0A0A0A] text-[#D4AF37] border border-[#D4AF37]/60 text-sm font-semibold hover:bg-zinc-900 transition-colors inline-flex items-center gap-2 cursor-pointer"
+                  >
+                    <Upload className="w-4 h-4" />
+                    <span>Add Multiple Products</span>
+                  </button>
+                </div>
               )}
             </div>
           ) : (
@@ -1829,7 +2255,549 @@ export const AdminDashboardView: React.FC = () => {
         </div>
       )}
 
-      {/* 5. HERO BANNER MANAGER */}
+      {/* 5. PROMO BANNERS MANAGER */}
+      {tab === 'promos' && (
+        <div className="mt-6 space-y-6">
+          {promosTableMissing && (
+            <div className="rounded-2xl bg-[#FFF1F2] border border-pink-200 px-4 py-3 text-xs font-medium text-[#0A0A0A]">
+              Promo is loading...
+            </div>
+          )}
+
+          {/* Live Homepage Preview */}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-bold uppercase tracking-wider text-[#9A7210]">
+                Live Banner Preview
+              </p>
+              <label
+                htmlFor="admin-promo-bulk-upload"
+                className={`min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#0A0A0A] text-[#D4AF37] border border-[#D4AF37]/60 text-xs font-semibold hover:bg-zinc-900 inline-flex items-center gap-1.5 cursor-pointer ${
+                  uploadingBulkPromos ? 'opacity-60 pointer-events-none' : ''
+                }`}
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>
+                  {uploadingBulkPromos ? 'Loading Promo Images...' : 'Upload Many Promo Images'}
+                </span>
+                <input
+                  id="admin-promo-bulk-upload"
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  disabled={uploadingBulkPromos}
+                  onChange={(e) => void handleBulkPromoImagesSelect(e)}
+                  className="sr-only"
+                />
+              </label>
+            </div>
+            <div className="rounded-2xl border border-[#D4AF37]/60 bg-gradient-to-r from-[#0A0A0A] via-[#260C18] to-[#BE185D] px-5 py-4 sm:px-7 sm:py-5 flex items-center justify-between gap-4">
+              <div className="flex-1 min-w-0">
+                <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-[#D4AF37]">
+                  House of Omotuns Promo
+                </p>
+                <p className="mt-1 font-display text-lg sm:text-2xl font-bold text-white leading-tight truncate">
+                  {promoDraft.title.trim() || 'FREE DELIVERY on Orders Above ₦200,000'}
+                </p>
+                <p className="mt-1 text-xs text-pink-100/90 line-clamp-1">
+                  {promoDraft.subtitle.trim() ||
+                    'Shop curated fashion, kitchen appliances, beauty & kiddies essentials.'}
+                </p>
+                <span className="mt-3 inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-[#D4AF37] text-[#0A0A0A] text-xs font-bold">
+                  <span>{promoDraft.buttonText.trim() || 'Shop Now'}</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </span>
+              </div>
+              <div className="w-20 h-20 sm:w-28 sm:h-28 rounded-xl overflow-hidden border border-[#D4AF37]/60 bg-[#0A0A0A] shrink-0">
+                <img
+                  src={promoDraft.imageUrl || DEFAULT_PROMO_IMAGE}
+                  alt="Promo preview"
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="grid lg:grid-cols-12 gap-6 items-start">
+            {/* Create / Edit Promo Form */}
+            <form
+              onSubmit={handleSavePromoSubmit}
+              className="lg:col-span-7 bg-white rounded-3xl border border-pink-100 p-5 sm:p-6 space-y-4"
+            >
+              <div className="flex items-center justify-between gap-2 pb-3 border-b border-pink-100">
+                <h2 className="font-display text-xl font-semibold text-zinc-900">
+                  {promoDraft.id ? 'Edit Promo Banner' : 'Create Promo Banner'}
+                </h2>
+                {promoDraft.id && (
+                  <button
+                    type="button"
+                    onClick={resetPromoDraft}
+                    className="text-xs font-semibold text-[#EC4899] hover:underline cursor-pointer"
+                  >
+                    + Create New Promo
+                  </button>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                  Promo Title *
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={140}
+                  value={promoDraft.title}
+                  onChange={(e) => setPromoDraft({ ...promoDraft, title: e.target.value })}
+                  placeholder="e.g. FREE DELIVERY on Orders Above ₦200,000"
+                  className="w-full h-11 px-3.5 rounded-xl border border-pink-200 text-sm focus:outline-none focus:border-[#EC4899]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                  Subtitle
+                </label>
+                <textarea
+                  rows={2}
+                  maxLength={300}
+                  value={promoDraft.subtitle}
+                  onChange={(e) => setPromoDraft({ ...promoDraft, subtitle: e.target.value })}
+                  placeholder="Short promotional line shown beneath the title"
+                  className="w-full p-3 rounded-xl border border-pink-200 text-sm focus:outline-none focus:border-[#EC4899]"
+                />
+              </div>
+
+              <div className="grid sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                    Button Text
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={40}
+                    value={promoDraft.buttonText}
+                    onChange={(e) => setPromoDraft({ ...promoDraft, buttonText: e.target.value })}
+                    placeholder="Shop Now"
+                    className="w-full h-11 px-3.5 rounded-xl border border-pink-200 text-sm focus:outline-none focus:border-[#EC4899]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                    Button Link / Category
+                  </label>
+                  <select
+                    value={
+                      promoDraft.buttonLink === 'All' ||
+                      promoDraft.buttonLink === '/shop' ||
+                      (CATEGORIES as readonly string[]).includes(promoDraft.buttonLink)
+                        ? promoDraft.buttonLink
+                        : '__custom__'
+                    }
+                    onChange={(e) => {
+                      if (e.target.value !== '__custom__') {
+                        setPromoDraft({ ...promoDraft, buttonLink: e.target.value });
+                      }
+                    }}
+                    className="w-full h-11 px-3 rounded-xl border border-pink-200 text-sm bg-white focus:outline-none focus:border-[#EC4899]"
+                  >
+                    <option value="All">All Items (Homepage Catalog)</option>
+                    <option value="/shop">Full Shop Page (/shop)</option>
+                    {CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        Category: {cat}
+                      </option>
+                    ))}
+                    <option value="__custom__">Custom Link / Path</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                  Target Link or Category Value
+                </label>
+                <input
+                  type="text"
+                  value={promoDraft.buttonLink}
+                  onChange={(e) => setPromoDraft({ ...promoDraft, buttonLink: e.target.value })}
+                  placeholder="All, Flash Deals, /shop, /product/prod_xxx, or https://..."
+                  className="w-full h-10 px-3.5 rounded-xl border border-pink-200 text-xs font-mono focus:outline-none focus:border-[#EC4899]"
+                />
+              </div>
+
+              <div className="grid sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                    Start Date/Time (Optional)
+                  </label>
+                  <input
+                    type="datetime-local"
+                    value={toLocalDateTimeInput(promoDraft.startsAt)}
+                    onChange={(e) => setPromoDraft({ ...promoDraft, startsAt: e.target.value })}
+                    className="w-full h-11 px-3 rounded-xl border border-pink-200 text-xs focus:outline-none focus:border-[#EC4899]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                    End Date/Time (Optional)
+                  </label>
+                  <input
+                    type="datetime-local"
+                    value={toLocalDateTimeInput(promoDraft.endsAt)}
+                    onChange={(e) => setPromoDraft({ ...promoDraft, endsAt: e.target.value })}
+                    className="w-full h-11 px-3 rounded-xl border border-pink-200 text-xs focus:outline-none focus:border-[#EC4899]"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-zinc-700 mb-1.5">
+                  Promo Image
+                </label>
+                <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3">
+                  <img
+                    src={promoDraft.imageUrl || DEFAULT_PROMO_IMAGE}
+                    alt="Promo thumbnail"
+                    referrerPolicy="no-referrer"
+                    className="w-20 h-20 rounded-xl object-cover border border-pink-100 shrink-0 bg-[#0A0A0A]"
+                  />
+                  <div className="flex-1 w-full space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label
+                        htmlFor="admin-promo-upload"
+                        className="min-h-[40px] px-3.5 py-2 rounded-xl bg-rose-50 border border-pink-200 text-xs font-semibold text-pink-700 hover:bg-pink-100 inline-flex items-center gap-2 cursor-pointer"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>{uploadingPromoImg ? 'Processing...' : 'Upload Image'}</span>
+                        <input
+                          id="admin-promo-upload"
+                          type="file"
+                          accept="image/*"
+                          onChange={handlePromoImageUpload}
+                          className="sr-only"
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPromoDraft({ ...promoDraft, imageUrl: DEFAULT_PROMO_IMAGE })
+                        }
+                        className="min-h-[40px] px-3 rounded-xl border border-zinc-200 text-xs font-semibold text-zinc-600 hover:bg-zinc-50 cursor-pointer"
+                      >
+                        Use Default Art
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      value={promoDraft.imageUrl}
+                      onChange={(e) => setPromoDraft({ ...promoDraft, imageUrl: e.target.value })}
+                      placeholder="Or paste image URL (https://...)"
+                      className="w-full h-9 px-3 rounded-xl border border-pink-200 text-xs focus:outline-none focus:border-[#EC4899]"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 rounded-2xl bg-[#FFF1F2]/70 border border-pink-100 px-4 py-3">
+                <div>
+                  <p className="text-xs font-bold text-[#0A0A0A]">Promo Status</p>
+                  <p className="text-[11px] text-zinc-600">
+                    {promoDraft.isActive
+                      ? 'ON — Customers will see this banner on the homepage'
+                      : 'OFF — Hidden from customers (falls back to default Free Delivery banner)'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={promoDraft.isActive}
+                  onClick={() =>
+                    setPromoDraft((prev) => ({ ...prev, isActive: !prev.isActive }))
+                  }
+                  className={`min-h-[38px] px-4 rounded-xl text-xs font-bold transition-colors cursor-pointer shrink-0 ${
+                    promoDraft.isActive
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-zinc-200 text-zinc-700'
+                  }`}
+                >
+                  {promoDraft.isActive ? 'Active: ON' : 'Active: OFF'}
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 pt-1">
+                <button
+                  type="submit"
+                  disabled={savingPromo}
+                  className="min-h-[46px] px-6 py-2.5 rounded-xl bg-[#EC4899] text-white text-sm font-semibold hover:bg-[#D4AF37] hover:text-[#0A0A0A] disabled:opacity-60 transition-colors cursor-pointer"
+                >
+                  {savingPromo
+                    ? 'Saving...'
+                    : promoDraft.id
+                    ? 'Update Promo Banner'
+                    : 'Save Promo Banner'}
+                </button>
+                {promoDraft.id && (
+                  <button
+                    type="button"
+                    onClick={resetPromoDraft}
+                    className="min-h-[46px] px-4 rounded-xl border border-zinc-200 text-xs font-semibold text-zinc-700 hover:bg-zinc-50 cursor-pointer"
+                  >
+                    Cancel Edit
+                  </button>
+                )}
+              </div>
+            </form>
+
+            {/* Bulk Promo Upload Queue (when multiple promo images are selected) */}
+          {bulkPromoDrafts.length > 0 && (
+            <div className="bg-white rounded-3xl border border-[#D4AF37]/50 p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-pink-100">
+                <div>
+                  <h3 className="font-display text-lg font-semibold text-[#0A0A0A]">
+                    Bulk Promo Upload ({bulkPromoDrafts.length} ready)
+                  </h3>
+                  <p className="text-xs text-zinc-500">
+                    Edit titles, links, and status below, then publish all promos to your homepage carousel.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setBulkPromoDrafts([])}
+                    className="min-h-[40px] px-3.5 rounded-xl border border-zinc-200 text-xs font-semibold text-zinc-600 hover:bg-zinc-50 cursor-pointer"
+                  >
+                    Clear All
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingBulkPromos}
+                    onClick={() => void handlePublishBulkPromos()}
+                    className="min-h-[40px] px-5 rounded-xl bg-[#EC4899] text-white text-xs sm:text-sm font-bold hover:bg-[#D4AF37] hover:text-[#0A0A0A] disabled:opacity-60 transition-colors cursor-pointer"
+                  >
+                    {savingBulkPromos
+                      ? 'Publishing...'
+                      : `Publish All Promos (${bulkPromoDrafts.length})`}
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid sm:grid-cols-2 gap-4">
+                {bulkPromoDrafts.map((item) => (
+                  <div
+                    key={item.key}
+                    className="rounded-2xl border border-pink-100 bg-[#FFF1F2]/40 p-3.5 space-y-3"
+                  >
+                    <div className="flex items-start gap-3">
+                      <img
+                        src={item.imageUrl}
+                        alt={item.title}
+                        referrerPolicy="no-referrer"
+                        className="w-16 h-16 rounded-xl object-cover border border-[#D4AF37]/40 bg-[#0A0A0A] shrink-0"
+                      />
+                      <div className="flex-1 min-w-0 space-y-2">
+                        <input
+                          type="text"
+                          value={item.title}
+                          onChange={(e) =>
+                            setBulkPromoDrafts((prev) =>
+                              prev.map((d) =>
+                                d.key === item.key ? { ...d, title: e.target.value } : d
+                              )
+                            )
+                          }
+                          placeholder="Promo title *"
+                          className="w-full h-9 px-2.5 rounded-lg border border-pink-200 bg-white text-xs font-semibold focus:outline-none focus:border-[#EC4899]"
+                        />
+                        <input
+                          type="text"
+                          value={item.subtitle}
+                          onChange={(e) =>
+                            setBulkPromoDrafts((prev) =>
+                              prev.map((d) =>
+                                d.key === item.key ? { ...d, subtitle: e.target.value } : d
+                              )
+                            )
+                          }
+                          placeholder="Short subtitle"
+                          className="w-full h-8 px-2.5 rounded-lg border border-pink-200 bg-white text-xs focus:outline-none focus:border-[#EC4899]"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setBulkPromoDrafts((prev) => prev.filter((d) => d.key !== item.key))
+                        }
+                        aria-label="Remove promo draft"
+                        className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        value={item.buttonText}
+                        onChange={(e) =>
+                          setBulkPromoDrafts((prev) =>
+                            prev.map((d) =>
+                              d.key === item.key ? { ...d, buttonText: e.target.value } : d
+                            )
+                          )
+                        }
+                        placeholder="Button text"
+                        className="h-8 px-2.5 rounded-lg border border-pink-200 bg-white text-xs"
+                      />
+                      <select
+                        value={item.buttonLink}
+                        onChange={(e) =>
+                          setBulkPromoDrafts((prev) =>
+                            prev.map((d) =>
+                              d.key === item.key ? { ...d, buttonLink: e.target.value } : d
+                            )
+                          )
+                        }
+                        className="h-8 px-2 rounded-lg border border-pink-200 bg-white text-xs"
+                      >
+                        <option value="All">All Items</option>
+                        <option value="/shop">Shop Page</option>
+                        {CATEGORIES.map((cat) => (
+                          <option key={cat} value={cat}>
+                            {cat}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+            {/* Saved Promos List */}
+            <div className="lg:col-span-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-display text-lg font-semibold text-[#0A0A0A]">
+                  Saved Promos ({promos.length})
+                </h3>
+                <span className="text-[11px] font-medium text-zinc-500">
+                  Active promos auto-slide every 4s
+                </span>
+              </div>
+
+              {promos.length === 0 ? (
+                <div className="bg-white rounded-3xl border border-pink-100 p-6 text-center space-y-2">
+                  <p className="text-sm font-semibold text-[#0A0A0A]">No custom promos saved yet</p>
+                  <p className="text-xs text-zinc-500">
+                    The homepage is currently showing the default &ldquo;FREE DELIVERY on Orders Above
+                    ₦200,000&rdquo; banner. Create a promo on the left to customize it anytime.
+                  </p>
+                </div>
+              ) : (
+                promos.map((p) => (
+                  <div
+                    key={p.id}
+                    className="bg-white rounded-2xl border border-pink-100 p-4 space-y-3"
+                  >
+                    <div className="flex items-start gap-3">
+                      <img
+                        src={p.imageUrl || DEFAULT_PROMO_IMAGE}
+                        alt={p.title}
+                        referrerPolicy="no-referrer"
+                        className="w-14 h-14 rounded-xl object-cover border border-pink-100 shrink-0 bg-[#0A0A0A]"
+                      />
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className={`text-[11px] font-bold ${
+                              p.isActive ? 'text-emerald-700' : 'text-zinc-500'
+                            }`}
+                          >
+                            {p.isActive ? 'ACTIVE ON' : 'PAUSED OFF'}
+                          </span>
+                          <span className="text-[11px] text-zinc-400 truncate">
+                            Link: {p.buttonLink || 'All'}
+                          </span>
+                        </div>
+                        <p className="text-sm font-bold text-[#0A0A0A] line-clamp-1 mt-0.5">
+                          {p.title}
+                        </p>
+                        {p.subtitle && (
+                          <p className="text-xs text-zinc-500 line-clamp-2 mt-0.5">{p.subtitle}</p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-pink-50">
+                      <button
+                        type="button"
+                        onClick={() => void togglePromoActive(p)}
+                        className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold cursor-pointer ${
+                          p.isActive
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
+                            : 'bg-zinc-100 text-zinc-700 border border-zinc-200 hover:bg-zinc-200'
+                        }`}
+                      >
+                        {p.isActive ? 'Turn OFF' : 'Turn ON'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPromoDraft({
+                            ...p,
+                            startsAt: p.startsAt || '',
+                            endsAt: p.endsAt || '',
+                          })
+                        }
+                        className="min-h-[34px] px-3 rounded-lg border border-pink-200 text-xs font-semibold text-[#0A0A0A] hover:border-[#EC4899] inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>Edit</span>
+                      </button>
+                      {confirmDeletePromoId === p.id ? (
+                        <div className="flex items-center gap-1.5 ml-auto">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void deletePromo(p.id);
+                              setConfirmDeletePromoId(null);
+                              if (promoDraft.id === p.id) resetPromoDraft();
+                            }}
+                            className="min-h-[34px] px-2.5 rounded-lg bg-rose-600 text-white text-xs font-semibold cursor-pointer"
+                          >
+                            Confirm
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeletePromoId(null)}
+                            className="min-h-[34px] px-2.5 rounded-lg border border-zinc-200 text-xs font-semibold text-zinc-600 cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeletePromoId(p.id)}
+                          className="min-h-[34px] px-2.5 rounded-lg border border-rose-200 text-xs font-semibold text-rose-600 hover:bg-rose-50 ml-auto inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Delete</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 6. HERO BANNER MANAGER */}
       {tab === 'banners' && (
         <form
           onSubmit={(e) => {
@@ -2488,40 +3456,6 @@ export const AdminDashboardView: React.FC = () => {
             >
               Save Store Settings
             </button>
-            <button
-              type="button"
-              disabled={syncingFromCloud}
-              onClick={() => void syncFromFirestore()}
-              className="w-full sm:w-auto min-h-[48px] px-5 py-3 rounded-xl border border-[#D4AF37]/60 text-sm font-semibold text-[#0A0A0A] hover:bg-[#FFF1F2] disabled:opacity-60 inline-flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <RefreshCw className={`w-4 h-4 text-[#9A7210] ${syncingFromCloud ? 'animate-spin' : ''}`} />
-              <span>{syncingFromCloud ? 'Syncing from Cloud...' : 'Sync Settings'}</span>
-            </button>
-            {isAdmin && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => navigate('admin-migrate')}
-                  className="w-full sm:w-auto min-h-[48px] px-5 py-3 rounded-xl bg-[#0A0A0A] text-[#D4AF37] border border-[#D4AF37]/60 text-sm font-semibold hover:bg-[#18181B] inline-flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <Upload className="w-4 h-4" />
-                  <span>Migrate Firestore to Supabase</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={migratingToCloud}
-                  onClick={() => {
-                    void migrateLocalDataToFirestore().then((res) => {
-                      if (res) setMigrationSummary(res);
-                    });
-                  }}
-                  className="w-full sm:w-auto min-h-[48px] px-5 py-3 rounded-xl border border-pink-200 text-sm font-semibold text-zinc-700 hover:bg-[#FFF1F2] disabled:opacity-60 inline-flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <Upload className={`w-4 h-4 ${migratingToCloud ? 'animate-pulse' : ''}`} />
-                  <span>{migratingToCloud ? 'Importing...' : 'Import Local Phone Backup'}</span>
-                </button>
-              </>
-            )}
           </div>
         </form>
       )}
@@ -2539,7 +3473,7 @@ export const AdminDashboardView: React.FC = () => {
             className="w-full h-[100dvh] sm:h-auto sm:max-h-[90dvh] sm:max-w-2xl bg-white sm:rounded-3xl sm:border sm:border-pink-100 sm:shadow-2xl flex flex-col overflow-hidden"
           >
             {/* Sticky Top Header */}
-            <div className="shrink-0 flex items-center justify-between px-4 sm:px-6 py-3.5 border-b border-pink-100 bg-white">
+            <div className="shrink-0 flex items-center justify-between gap-2 px-4 sm:px-6 py-3.5 border-b border-pink-100 bg-white">
               <div className="min-w-0">
                 <h2 className="font-display text-xl sm:text-2xl font-semibold text-zinc-950 truncate">
                   {isNewProduct ? 'Add New Product' : 'Edit Product'}
@@ -2548,14 +3482,28 @@ export const AdminDashboardView: React.FC = () => {
                   Publishes directly to store, categories &amp; carts
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setEditingProduct(null)}
-                aria-label="Close product form"
-                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-rose-50 text-zinc-700 hover:bg-pink-100 cursor-pointer shrink-0"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {isNewProduct && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingProduct(null);
+                      openBulkProductsModal();
+                    }}
+                    className="min-h-[38px] px-3 rounded-xl bg-[#0A0A0A] text-[#D4AF37] border border-[#D4AF37]/60 text-xs font-semibold hover:bg-zinc-800 whitespace-nowrap cursor-pointer"
+                  >
+                    Add Multiple Products
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setEditingProduct(null)}
+                  aria-label="Close product form"
+                  className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-rose-50 text-zinc-700 hover:bg-pink-100 cursor-pointer shrink-0"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
             {/* Scrollable Form Fields (Single column on mobile, zero horizontal overflow) */}
@@ -4209,6 +5157,400 @@ export const AdminDashboardView: React.FC = () => {
                 className="min-h-[46px] rounded-xl bg-[#EC4899] text-white text-xs sm:text-sm font-bold hover:bg-[#D4AF37] hover:text-[#0A0A0A] disabled:opacity-60 transition-colors cursor-pointer"
               >
                 {savingQuickStock ? 'Saving...' : 'Save Stock'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* BULK UPLOAD MODAL ("Add Multiple Products") */}
+      {isAdmin && bulkProductsOpen && (
+        <div
+          className="fixed inset-0 z-[82] flex flex-col bg-white sm:bg-black/60 sm:backdrop-blur-sm sm:items-center sm:justify-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Add Multiple Products"
+        >
+          <div className="w-full h-[100dvh] sm:h-auto sm:max-h-[92dvh] sm:max-w-5xl bg-white sm:rounded-3xl sm:border sm:border-pink-100 sm:shadow-2xl flex flex-col overflow-hidden">
+            {/* Header */}
+            <div className="shrink-0 flex items-center justify-between gap-3 px-4 sm:px-6 py-4 border-b border-pink-100 bg-white">
+              <div className="min-w-0">
+                <h2 className="font-display text-xl sm:text-2xl font-semibold text-[#0A0A0A] truncate">
+                  Add Multiple Products ({bulkProductsDraft.length})
+                </h2>
+                <p className="text-xs text-zinc-500">
+                  Select multiple photos at once, add cards manually, or upload a CSV file.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBulkProductsOpen(false)}
+                aria-label="Close bulk upload"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-rose-50 text-zinc-700 hover:bg-pink-100 cursor-pointer shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Action & Quick Defaults Toolbar */}
+            <div className="shrink-0 px-4 sm:px-6 py-3 bg-[#FFF1F2]/70 border-b border-pink-100 space-y-3">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <label
+                  htmlFor="bulk-product-images-input"
+                  className={`min-h-[42px] px-4 rounded-xl bg-[#EC4899] text-white text-xs sm:text-sm font-bold hover:bg-[#D4AF37] hover:text-[#0A0A0A] transition-colors inline-flex items-center gap-2 cursor-pointer ${
+                    uploadingBulkProductImgs ? 'opacity-60 pointer-events-none' : ''
+                  }`}
+                >
+                  <Upload className="w-4 h-4" />
+                  <span>
+                    {uploadingBulkProductImgs ? 'Processing Photos...' : 'Select Multiple Photos'}
+                  </span>
+                  <input
+                    id="bulk-product-images-input"
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    disabled={uploadingBulkProductImgs}
+                    onChange={(e) => void handleBulkProductImagesSelect(e)}
+                    className="sr-only"
+                  />
+                </label>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    setBulkProductsDraft((prev) => [...prev, createEmptyBulkCard()])
+                  }
+                  className="min-h-[42px] px-3.5 rounded-xl bg-white border border-pink-200 text-xs font-semibold text-[#0A0A0A] hover:border-[#EC4899] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4 text-[#EC4899]" />
+                  <span>+ Add Product Card</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    setBulkProductsDraft((prev) => [
+                      ...prev,
+                      createEmptyBulkCard(),
+                      createEmptyBulkCard(),
+                      createEmptyBulkCard(),
+                    ])
+                  }
+                  className="min-h-[42px] px-3.5 rounded-xl bg-white border border-pink-200 text-xs font-semibold text-[#0A0A0A] hover:border-[#EC4899] cursor-pointer"
+                >
+                  + Add 3 Cards
+                </button>
+
+                <label
+                  htmlFor="bulk-product-csv-input"
+                  className="min-h-[42px] px-3.5 rounded-xl bg-[#0A0A0A] text-[#D4AF37] border border-[#D4AF37]/60 text-xs font-semibold hover:bg-zinc-900 inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <FileText className="w-4 h-4" />
+                  <span>Upload CSV</span>
+                  <input
+                    id="bulk-product-csv-input"
+                    type="file"
+                    accept=".csv,text/csv"
+                    onChange={(e) => void handleBulkCsvUpload(e)}
+                    className="sr-only"
+                  />
+                </label>
+
+                <button
+                  type="button"
+                  onClick={handleDownloadSampleCsv}
+                  className="min-h-[42px] px-3 rounded-xl border border-zinc-200 bg-white text-xs font-semibold text-zinc-600 hover:bg-zinc-50 inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Sample CSV</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 items-end">
+                <div>
+                  <label className="block text-[11px] font-semibold text-zinc-600 mb-1">
+                    Default Category
+                  </label>
+                  <select
+                    value={bulkDefaultCategory}
+                    onChange={(e) => setBulkDefaultCategory(e.target.value as CategoryName)}
+                    className="w-full h-9 px-2.5 rounded-lg border border-pink-200 bg-white text-xs"
+                  >
+                    {CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-zinc-600 mb-1">
+                    Default Price (₦)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={bulkDefaultPrice}
+                    onChange={(e) => setBulkDefaultPrice(e.target.value)}
+                    className="w-full h-9 px-2.5 rounded-lg border border-pink-200 bg-white text-xs tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-zinc-600 mb-1">
+                    Default Stock
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={bulkDefaultStock}
+                    onChange={(e) => setBulkDefaultStock(e.target.value)}
+                    className="w-full h-9 px-2.5 rounded-lg border border-pink-200 bg-white text-xs tabular-nums"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBulkProductsDraft((prev) =>
+                      prev.map((card) => ({
+                        ...card,
+                        category: bulkDefaultCategory,
+                        price: bulkDefaultPrice || card.price,
+                        stock: bulkDefaultStock || card.stock,
+                      }))
+                    );
+                    showToast('Applied defaults to all cards', 'info');
+                  }}
+                  className="h-9 px-3 rounded-lg bg-white border border-[#D4AF37] text-xs font-bold text-[#9A7210] hover:bg-[#FFF1F2] cursor-pointer"
+                >
+                  Apply to All Cards
+                </button>
+              </div>
+            </div>
+
+            {/* Scrollable Cards Grid */}
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-6">
+              {bulkProductsDraft.length === 0 ? (
+                <div className="rounded-3xl border border-dashed border-pink-200 p-10 text-center space-y-2">
+                  <p className="text-sm font-semibold text-[#0A0A0A]">No product cards yet</p>
+                  <p className="text-xs text-zinc-500">
+                    Click &ldquo;Select Multiple Photos&rdquo;, &ldquo;+ Add Product Card&rdquo;, or &ldquo;Upload CSV&rdquo; above to get started.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {bulkProductsDraft.map((card, idx) => (
+                    <div
+                      key={card.key}
+                      className="rounded-2xl border border-pink-100 bg-white p-4 space-y-3 shadow-xs"
+                    >
+                      <div className="flex items-start gap-3">
+                        <div className="w-20 shrink-0 space-y-1.5">
+                          <div className="w-20 h-20 rounded-xl overflow-hidden border border-pink-100 bg-rose-50 flex items-center justify-center">
+                            {card.imageUrl ? (
+                              <img
+                                src={card.imageUrl}
+                                alt={card.name || `Product ${idx + 1}`}
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <ImageIcon className="w-6 h-6 text-pink-300" />
+                            )}
+                          </div>
+                          <label className="block text-center text-[11px] font-semibold text-[#EC4899] hover:underline cursor-pointer">
+                            <span>{card.imageUrl ? 'Change' : 'Add Photo'}</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              onChange={(e) => void handleBulkSingleCardImageUpload(card.key, e)}
+                              className="sr-only"
+                            />
+                          </label>
+                        </div>
+
+                        <div className="flex-1 min-w-0 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-bold uppercase tracking-wider text-[#9A7210]">
+                              Item #{idx + 1}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setBulkProductsDraft((prev) =>
+                                  prev.filter((c) => c.key !== card.key)
+                                )
+                              }
+                              aria-label="Remove product card"
+                              className="p-1 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+
+                          <input
+                            type="text"
+                            value={card.name}
+                            onChange={(e) =>
+                              setBulkProductsDraft((prev) =>
+                                prev.map((c) =>
+                                  c.key === card.key ? { ...c, name: e.target.value } : c
+                                )
+                              )
+                            }
+                            placeholder="Product name *"
+                            className="w-full h-9 px-3 rounded-lg border border-pink-200 text-xs font-semibold focus:outline-none focus:border-[#EC4899]"
+                          />
+
+                          <select
+                            value={card.category}
+                            onChange={(e) =>
+                              setBulkProductsDraft((prev) =>
+                                prev.map((c) =>
+                                  c.key === card.key
+                                    ? { ...c, category: e.target.value as CategoryName }
+                                    : c
+                                )
+                              )
+                            }
+                            className="w-full h-9 px-2.5 rounded-lg border border-pink-200 text-xs bg-white"
+                          >
+                            {CATEGORIES.map((cat) => (
+                              <option key={cat} value={cat}>
+                                {cat}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2">
+                        <div>
+                          <label className="block text-[10px] font-semibold text-zinc-500 mb-0.5">
+                            Price (₦) *
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={card.price}
+                            onChange={(e) =>
+                              setBulkProductsDraft((prev) =>
+                                prev.map((c) =>
+                                  c.key === card.key ? { ...c, price: e.target.value } : c
+                                )
+                              )
+                            }
+                            className="w-full h-8 px-2.5 rounded-lg border border-pink-200 text-xs tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold text-zinc-500 mb-0.5">
+                            Old Price (₦)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={card.oldPrice}
+                            placeholder="Optional"
+                            onChange={(e) =>
+                              setBulkProductsDraft((prev) =>
+                                prev.map((c) =>
+                                  c.key === card.key ? { ...c, oldPrice: e.target.value } : c
+                                )
+                              )
+                            }
+                            className="w-full h-8 px-2.5 rounded-lg border border-pink-200 text-xs tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold text-zinc-500 mb-0.5">
+                            Stock *
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={card.stock}
+                            onChange={(e) =>
+                              setBulkProductsDraft((prev) =>
+                                prev.map((c) =>
+                                  c.key === card.key ? { ...c, stock: e.target.value } : c
+                                )
+                              )
+                            }
+                            className="w-full h-8 px-2.5 rounded-lg border border-pink-200 text-xs tabular-nums"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <input
+                          type="text"
+                          value={card.sizes}
+                          onChange={(e) =>
+                            setBulkProductsDraft((prev) =>
+                              prev.map((c) =>
+                                c.key === card.key ? { ...c, sizes: e.target.value } : c
+                              )
+                            )
+                          }
+                          placeholder="Sizes (S, M, L)"
+                          className="h-8 px-2.5 rounded-lg border border-pink-200 text-xs"
+                        />
+                        <input
+                          type="text"
+                          value={card.imageUrl.startsWith('data:') ? '' : card.imageUrl}
+                          onChange={(e) =>
+                            setBulkProductsDraft((prev) =>
+                              prev.map((c) =>
+                                c.key === card.key ? { ...c, imageUrl: e.target.value } : c
+                              )
+                            )
+                          }
+                          placeholder={
+                            card.imageUrl.startsWith('data:')
+                              ? 'Photo attached'
+                              : 'Or paste image URL'
+                          }
+                          className="h-8 px-2.5 rounded-lg border border-pink-200 text-xs"
+                        />
+                      </div>
+
+                      <textarea
+                        rows={2}
+                        value={card.description}
+                        onChange={(e) =>
+                          setBulkProductsDraft((prev) =>
+                            prev.map((c) =>
+                              c.key === card.key ? { ...c, description: e.target.value } : c
+                            )
+                          )
+                        }
+                        placeholder="Short description..."
+                        className="w-full p-2 rounded-lg border border-pink-200 text-xs"
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Footer */}
+            <div className="shrink-0 flex items-center justify-between gap-3 px-4 sm:px-6 py-3.5 border-t border-pink-100 bg-white">
+              <button
+                type="button"
+                onClick={() => setBulkProductsOpen(false)}
+                className="min-h-[44px] px-4 rounded-xl border border-zinc-200 text-xs font-semibold text-zinc-700 hover:bg-zinc-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={savingBulkProducts || uploadingBulkProductImgs || bulkProductsDraft.length === 0}
+                onClick={() => void handlePublishBulkProducts()}
+                className="min-h-[46px] px-6 rounded-xl bg-[#EC4899] text-white text-xs sm:text-sm font-bold hover:bg-[#D4AF37] hover:text-[#0A0A0A] disabled:opacity-60 transition-colors cursor-pointer"
+              >
+                {savingBulkProducts
+                  ? 'Publishing Products...'
+                  : `Publish ${bulkProductsDraft.filter((c) => c.name.trim()).length} Product(s)`}
               </button>
             </div>
           </div>

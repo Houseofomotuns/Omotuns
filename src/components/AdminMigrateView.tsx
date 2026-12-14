@@ -22,7 +22,7 @@ import {
   createSupabaseClientWithConfig,
 } from '../lib/supabase';
 import { ADMIN_EMAIL, Product, normalizeCategoryName } from '../types';
-import { copyShareUrlToClipboard } from '../utils/share';
+import { copyShareTextToClipboard } from '../utils/share';
 
 const STORAGE_URL_KEY = 'hoo_migrate_supabase_url';
 const STORAGE_KEY_KEY = 'hoo_migrate_supabase_key';
@@ -473,7 +473,7 @@ export const AdminMigrateView: React.FC = () => {
   };
 
   const handleCopySql = async () => {
-    const ok = await copyShareUrlToClipboard(SUPABASE_SETUP_SQL);
+    const ok = await copyShareTextToClipboard(SUPABASE_SETUP_SQL);
     if (ok) {
       showToast('SQL copied — paste in Supabase SQL Editor', 'success');
     } else {

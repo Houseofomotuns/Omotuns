@@ -7,14 +7,19 @@
   [headers.values]
     Content-Type = "text/plain; charset=utf-8"
 
+[[headers]]
+  for = "/og-image.jpg"
+  [headers.values]
+    Content-Type = "image/jpeg"
+
 [[redirects]]
   from = "/ads.txt"
   to = "/ads.txt"
   status = 200
 
 [[redirects]]
-  from = "/share-preview"
-  to = "/.netlify/functions/share-preview"
+  from = "/og-image.jpg"
+  to = "/og-image.jpg"
   status = 200
 
 [[redirects]]

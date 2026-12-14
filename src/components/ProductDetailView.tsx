@@ -4,16 +4,13 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
-  Copy,
   ExternalLink,
   Heart,
   Maximize2,
-  MessageCircle,
   Minus,
   Pause,
   Play,
   Plus,
-  Send,
   Share2,
   ShieldCheck,
   ShoppingBag,
@@ -22,18 +19,13 @@ import {
   Truck,
   Volume2,
   VolumeX,
-  X,
   ZoomIn,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { BRAND_LOGO_URL } from '../types';
 import { calcDiscountPercent, formatDateTime, formatNaira, getStockBadge } from '../utils/format';
 import { getFullProductDescription, getReliableProductImage } from '../utils/productCopy';
-import {
-  copyShareUrlToClipboard,
-  getProductSharePreviewUrl,
-  isMobileShareDevice,
-} from '../utils/share';
+import { triggerProductShare } from '../utils/share';
 import { ParsedVideo, parseProductVideo } from '../utils/video';
 import {
   findColorVariant,
@@ -85,13 +77,11 @@ export const ProductDetailView: React.FC = () => {
   const [isVideoPlaying, setIsVideoPlaying] = useState(false);
   const [userPausedVideo, setUserPausedVideo] = useState(false);
   const [embedActivated, setEmbedActivated] = useState(false);
-  const [sharePopupOpen, setSharePopupOpen] = useState(false);
   const [zoomed, setZoomed] = useState(false);
   const [zoomPos, setZoomPos] = useState({ x: 50, y: 50 });
   const touchStartXRef = useRef<number | null>(null);
   const galleryContainerRef = useRef<HTMLDivElement | null>(null);
   const videoElRef = useRef<HTMLVideoElement | null>(null);
-  const shareMenuRef = useRef<HTMLDivElement | null>(null);
   const [selectedSize, setSelectedSize] = useState(product?.sizes[0] || 'Standard');
   const [selectedColor, setSelectedColor] = useState(
     product
@@ -163,7 +153,6 @@ export const ProductDetailView: React.FC = () => {
       setIsVideoPlaying(false);
       setUserPausedVideo(false);
       setEmbedActivated(false);
-      setSharePopupOpen(false);
       setZoomed(false);
       window.scrollTo({ top: 0, behavior: 'auto' });
     }
@@ -211,18 +200,6 @@ export const ProductDetailView: React.FC = () => {
       setEmbedActivated(true);
     }
   }, [mediaItems, activeMediaIdx, isGalleryInView, userPausedVideo, embedActivated]);
-
-  // Close Share popup on outside click
-  useEffect(() => {
-    if (!sharePopupOpen) return;
-    const handleOutside = (event: MouseEvent) => {
-      if (shareMenuRef.current && !shareMenuRef.current.contains(event.target as Node)) {
-        setSharePopupOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleOutside);
-    return () => document.removeEventListener('mousedown', handleOutside);
-  }, [sharePopupOpen]);
 
   const productReviews = useMemo(() => {
     if (!product) return [];
@@ -396,30 +373,8 @@ export const ProductDetailView: React.FC = () => {
     navigate('checkout');
   };
 
-  const shareLink = getProductSharePreviewUrl(product.id);
-
-  const copyShareLink = async () => {
-    const ok = await copyShareUrlToClipboard(shareLink);
-    if (ok) {
-      showToast('Link copied', 'success');
-    } else {
-      showToast('Could not copy link', 'error');
-    }
-  };
-
   const handleShareClick = async () => {
-    setSharePopupOpen((prev) => !prev);
-
-    if (isMobileShareDevice() && typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
-      try {
-        await navigator.share({ url: shareLink });
-      } catch {
-        // User cancelled native share sheet or browser fell back to popup
-      }
-      return;
-    }
-
-    await copyShareLink();
+    await triggerProductShare({ name: product.name, price: activePrice }, showToast);
   };
 
   const togglePlayPauseVideo = () => {
@@ -1161,7 +1116,7 @@ export const ProductDetailView: React.FC = () => {
               </button>
             </div>
 
-            <div ref={shareMenuRef} className="relative flex items-center gap-2.5 sm:gap-3">
+            <div className="relative flex items-center gap-2.5 sm:gap-3">
               {!isActionSoldOut && (
                 <button
                   type="button"
@@ -1175,7 +1130,6 @@ export const ProductDetailView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => void handleShareClick()}
-                aria-expanded={sharePopupOpen}
                 aria-label={`Share ${product.name}`}
                 className={`${
                   isActionSoldOut ? 'w-full' : 'px-4 shrink-0'
@@ -1184,60 +1138,6 @@ export const ProductDetailView: React.FC = () => {
                 <Share2 className="w-4 h-4" />
                 <span>Share</span>
               </button>
-
-              {sharePopupOpen && (
-                <div
-                  role="dialog"
-                  aria-label="Share product options"
-                  className="absolute right-0 bottom-14 z-30 w-64 rounded-2xl bg-white border border-pink-200 shadow-xl p-3 space-y-2"
-                >
-                  <div className="flex items-center justify-between pb-1.5 border-b border-pink-100">
-                    <span className="text-xs font-bold text-zinc-900">Share Product</span>
-                    <button
-                      type="button"
-                      onClick={() => setSharePopupOpen(false)}
-                      aria-label="Close share popup"
-                      className="p-1 rounded-lg text-zinc-400 hover:text-zinc-700 cursor-pointer"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-
-                  <a
-                    href={`https://wa.me/?text=${encodeURIComponent(shareLink)}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={() => setSharePopupOpen(false)}
-                    className="w-full min-h-[42px] px-3 rounded-xl bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-semibold hover:bg-emerald-100 inline-flex items-center gap-2.5"
-                  >
-                    <MessageCircle className="w-4 h-4 shrink-0" />
-                    <span>Share on WhatsApp</span>
-                  </a>
-
-                  <a
-                    href={`https://t.me/share/url?url=${encodeURIComponent(shareLink)}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={() => setSharePopupOpen(false)}
-                    className="w-full min-h-[42px] px-3 rounded-xl bg-sky-50 text-sky-800 border border-sky-200 text-xs font-semibold hover:bg-sky-100 inline-flex items-center gap-2.5"
-                  >
-                    <Send className="w-4 h-4 shrink-0" />
-                    <span>Share on Telegram</span>
-                  </a>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void copyShareLink();
-                      setSharePopupOpen(false);
-                    }}
-                    className="w-full min-h-[42px] px-3 rounded-xl bg-rose-50 text-[#EC4899] border border-pink-200 text-xs font-semibold hover:bg-pink-100 inline-flex items-center gap-2.5 cursor-pointer"
-                  >
-                    <Copy className="w-4 h-4 shrink-0" />
-                    <span>Copy Link</span>
-                  </button>
-                </div>
-              )}
             </div>
           </div>
 

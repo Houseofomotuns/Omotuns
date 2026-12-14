@@ -1,40 +1,20 @@
-import { SUPABASE_URL } from '../lib/supabase';
+export const STORE_SHARE_URL = 'https://houseofomotuns.com';
 
-const DEFAULT_CANONICAL_ORIGIN = 'https://houseofomotuns.com';
-
-export function getProductSharePreviewUrl(productId: string): string {
-  const encodedId = encodeURIComponent(productId);
-  const env = (import.meta as { env?: Record<string, string | undefined> }).env || {};
-
-  const explicitPreviewBase = (env.VITE_SHARE_PREVIEW_URL || '').trim().replace(/\/+$/, '');
-  if (explicitPreviewBase && !explicitPreviewBase.includes('YOUR-PROJECT')) {
-    return `${explicitPreviewBase}?id=${encodedId}`;
-  }
-
-  const supabaseBase = SUPABASE_URL.trim().replace(/\/+$/, '');
-  if (supabaseBase && !supabaseBase.includes('YOUR-PROJECT')) {
-    return `${supabaseBase}/functions/v1/share-preview?id=${encodedId}`;
-  }
-
-  if (typeof window !== 'undefined' && window.location.origin) {
-    const origin = window.location.origin;
-    if (origin.includes('houseofomotuns.com') || origin.includes('netlify.app')) {
-      return `${DEFAULT_CANONICAL_ORIGIN}/share-preview?id=${encodedId}`;
-    }
-    return `${origin}/share-preview?id=${encodedId}`;
-  }
-
-  return `${DEFAULT_CANONICAL_ORIGIN}/share-preview?id=${encodedId}`;
+export function buildProductShareText(product: { name: string; price: number }): string {
+  const formattedPrice = Math.max(0, Number(product.price) || 0).toLocaleString('en-NG');
+  return `${product.name} - NGN ${formattedPrice} Shop here: ${STORE_SHARE_URL}`;
 }
 
-export async function copyShareUrlToClipboard(url: string): Promise<boolean> {
+export async function copyShareTextToClipboard(text: string): Promise<boolean> {
   try {
     if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-      await navigator.clipboard.writeText(url);
+      await navigator.clipboard.writeText(text);
       return true;
     }
-    const tempInput = document.createElement('input');
-    tempInput.value = url;
+    const tempInput = document.createElement('textarea');
+    tempInput.value = text;
+    tempInput.style.position = 'fixed';
+    tempInput.style.opacity = '0';
     document.body.appendChild(tempInput);
     tempInput.select();
     const ok = document.execCommand('copy');
@@ -45,36 +25,27 @@ export async function copyShareUrlToClipboard(url: string): Promise<boolean> {
   }
 }
 
-export function isMobileShareDevice(): boolean {
-  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
-  return (
-    window.matchMedia('(pointer: coarse)').matches ||
-    /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
-  );
-}
-
 export async function triggerProductShare(
-  productId: string,
+  product: { name: string; price: number },
   showToast: (text: string, tone?: 'success' | 'error' | 'info') => void
-): Promise<string> {
-  const shareLink = getProductSharePreviewUrl(productId);
+): Promise<void> {
+  const shareText = buildProductShareText(product);
 
-  if (isMobileShareDevice() && typeof navigator.share === 'function') {
+  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
     try {
-      await navigator.share({ url: shareLink });
-      return shareLink;
+      await navigator.share({ text: shareText });
+      return;
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') {
-        return shareLink;
+        return;
       }
     }
   }
 
-  const copied = await copyShareUrlToClipboard(shareLink);
+  const copied = await copyShareTextToClipboard(shareText);
   if (copied) {
-    showToast('Link copied', 'success');
+    showToast('Copied to clipboard', 'success');
   } else {
-    showToast('Could not copy link', 'error');
+    showToast('Could not copy share text', 'error');
   }
-  return shareLink;
 }

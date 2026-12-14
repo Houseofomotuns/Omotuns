@@ -70,7 +70,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
 
   const handleShareCard = (e: React.MouseEvent) => {
     e.stopPropagation();
-    void triggerProductShare(product.id, showToast);
+    void triggerProductShare({ name: product.name, price: product.price }, showToast);
   };
 
   const primaryImage = getReliableProductImage(product);

@@ -8,7 +8,6 @@ import { ProductDetailView } from './components/ProductDetailView';
 import { CartCheckoutView } from './components/CartCheckoutView';
 import { AccountView } from './components/AccountView';
 import { AdminDashboardView } from './components/AdminDashboardView';
-import { AdminMigrateView } from './components/AdminMigrateView';
 import { WelcomeModal } from './components/WelcomeModal';
 import { OmotunsAssistant } from './components/OmotunsAssistant';
 import { Footer } from './components/Footer';
@@ -70,7 +69,6 @@ const StorefrontShell: React.FC = () => {
         {route === 'tracking' && <AccountView initialTab="tracking" />}
         {route === 'wishlist' && <AccountView initialTab="wishlist" />}
         {route === 'admin' && <AdminDashboardView />}
-        {route === 'admin-migrate' && <AdminMigrateView />}
         {route === 'about' && <AboutPage />}
         {route === 'contact' && <ContactPage />}
         {route === 'privacy-policy' && <PrivacyPolicyPage />}

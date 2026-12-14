@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Award,
   Baby,
   BookOpen,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   CookingPot,
   Fan,
@@ -24,7 +26,7 @@ import {
 import { useStore } from '../context/StoreContext';
 import { BLOG_ARTICLES } from '../data/blogData';
 import { resolveBrandAssetUrl } from '../data/brandAssets';
-import { BRAND_LOGO_URL, CATEGORIES, CategoryName, HERO_LOGO_URL } from '../types';
+import { BRAND_LOGO_URL, CATEGORIES, CategoryName, HERO_LOGO_URL, PromoBanner } from '../types';
 import { formatNaira } from '../utils/format';
 import { AdSlot } from './AdSlot';
 import { ContactStrip } from './ContactStrip';
@@ -92,6 +94,7 @@ export const HomeView: React.FC<{ mode: 'home' | 'shop' }> = ({ mode }) => {
     categories,
     reviews,
     banner,
+    activePromos,
     settings,
     selectedCategory,
     setSelectedCategory,
@@ -104,7 +107,27 @@ export const HomeView: React.FC<{ mode: 'home' | 'shop' }> = ({ mode }) => {
   const [collectionTab, setCollectionTab] = useState<CollectionTab>('All');
   const [sortBy, setSortBy] = useState<SortOption>('featured');
   const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
+  const [promoSlide, setPromoSlide] = useState(0);
+  const [promoPaused, setPromoPaused] = useState(false);
+  const [failedPromoImgs, setFailedPromoImgs] = useState<Record<string, boolean>>({});
+  const promoTouchStartX = useRef<number | null>(null);
   const [countdown, setCountdown] = useState({ hours: '14', mins: '32', secs: '45' });
+
+  useEffect(() => {
+    setPromoSlide((prev) => (activePromos.length === 0 ? 0 : prev % activePromos.length));
+  }, [activePromos.length]);
+
+  useEffect(() => {
+    setFailedPromoImgs({});
+  }, [activePromos]);
+
+  useEffect(() => {
+    if (mode !== 'home' || activePromos.length <= 1 || promoPaused) return;
+    const timer = window.setInterval(() => {
+      setPromoSlide((prev) => (prev + 1) % activePromos.length);
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [mode, activePromos.length, promoPaused]);
 
   // Live Flash Sale Countdown
   useEffect(() => {
@@ -241,6 +264,46 @@ export const HomeView: React.FC<{ mode: 'home' | 'shop' }> = ({ mode }) => {
     }
   };
 
+  const handlePromoAction = (promo: PromoBanner) => {
+    const raw = (promo.buttonLink || 'All').trim();
+    if (!raw || raw.toLowerCase() === 'all') {
+      setSelectedCategory('All');
+      const el = document.getElementById('catalog-section');
+      if (el) el.scrollIntoView({ behavior: 'smooth' });
+      else navigate('shop', { category: 'All' });
+      return;
+    }
+    const matchedCategory = CATEGORIES.find(
+      (cat) => cat.toLowerCase() === raw.toLowerCase()
+    );
+    if (matchedCategory) {
+      handleCategoryPick(matchedCategory);
+      return;
+    }
+    if (raw === '/shop' || raw === 'shop') {
+      navigate('shop', { category: 'All' });
+      return;
+    }
+    if (raw.startsWith('/product/')) {
+      const pid = decodeURIComponent(raw.slice('/product/'.length));
+      if (pid) {
+        navigate('product', { productId: pid });
+        return;
+      }
+    }
+    if (raw.startsWith('/')) {
+      const slug = raw.slice(1).toLowerCase();
+      if (slug === 'blog') navigate('blog', { blogSlug: null });
+      else if (slug === 'about') navigate('about');
+      else if (slug === 'contact') navigate('contact');
+      else if (slug === 'tracking') navigate('tracking');
+      else navigate('shop', { category: 'All' });
+      return;
+    }
+    setSelectedCategory('All');
+    navigate('shop', { category: 'All' });
+  };
+
   return (
     <div className="space-y-12 pb-16">
       {/* Light Pink Hero Section where the Exact Logo IS the Hero */}
@@ -312,17 +375,12 @@ export const HomeView: React.FC<{ mode: 'home' | 'shop' }> = ({ mode }) => {
         </section>
       )}
 
-      {/* 7 Categories Row */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-2">
-        <div className="flex items-end justify-between gap-4 mb-5">
-          <div>
-            <h2 className="font-display text-2xl sm:text-3xl font-semibold text-[#0A0A0A]">
-              Shop by Category
-            </h2>
-            <p className="text-xs sm:text-sm text-zinc-500 mt-1">
-              Home &amp; Kitchen, Baby &amp; Kiddies, Beauty &amp; Wellness, Comfort &amp; Power, Fashion, Flash Deals &amp; New Arrivals
-            </p>
-          </div>
+      {/* Compact 7 Categories Row (4/row mobile, 8/row desktop) */}
+      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-1">
+        <div className="flex items-center justify-between gap-4 mb-2.5">
+          <h2 className="font-display text-lg sm:text-xl font-semibold text-[#0A0A0A]">
+            Shop by Category
+          </h2>
           {selectedCategory !== 'All' && (
             <button
               type="button"
@@ -334,24 +392,24 @@ export const HomeView: React.FC<{ mode: 'home' | 'shop' }> = ({ mode }) => {
           )}
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3">
+        <div className="grid grid-cols-4 lg:grid-cols-8 gap-1.5 sm:gap-2">
           <button
             type="button"
             onClick={() => handleCategoryPick('All')}
-            className={`group rounded-2xl p-3 border text-center transition-all cursor-pointer flex flex-col items-center justify-center min-h-[112px] ${
+            className={`group rounded-xl p-1.5 sm:p-2 border text-center transition-all cursor-pointer flex flex-col items-center justify-center min-h-[62px] sm:min-h-[68px] ${
               selectedCategory === 'All'
                 ? 'bg-[#0A0A0A] border-[#D4AF37] text-[#D4AF37] shadow-sm'
                 : 'bg-[#FFF1F2] border-pink-100 text-[#0A0A0A] hover:border-[#D4AF37]'
             }`}
           >
             <span
-              className={`w-11 h-11 rounded-full flex items-center justify-center mb-2 ${
+              className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center mb-1 shrink-0 ${
                 selectedCategory === 'All' ? 'bg-[#D4AF37] text-[#0A0A0A]' : 'bg-[#FCE7F3] text-[#EC4899]'
               }`}
             >
-              <LayoutGrid className="w-5 h-5" />
+              <LayoutGrid className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             </span>
-            <span className="text-xs font-semibold leading-tight">All Items</span>
+            <span className="text-[12px] font-semibold leading-tight line-clamp-1">All Items</span>
           </button>
 
           {CATEGORIES.map((catName) => {
@@ -371,22 +429,22 @@ export const HomeView: React.FC<{ mode: 'home' | 'shop' }> = ({ mode }) => {
                 key={catName}
                 type="button"
                 onClick={() => handleCategoryPick(catName)}
-                className={`group rounded-2xl p-3 border text-center transition-all cursor-pointer flex flex-col items-center justify-center min-h-[112px] ${
+                className={`group rounded-xl p-1.5 sm:p-2 border text-center transition-all cursor-pointer flex flex-col items-center justify-center min-h-[62px] sm:min-h-[68px] ${
                   active
                     ? 'bg-[#0A0A0A] border-[#D4AF37] text-[#D4AF37] shadow-sm'
                     : 'bg-white border-pink-100 text-[#0A0A0A] hover:border-[#D4AF37] hover:bg-[#FFF1F2]/60'
                 }`}
               >
                 <span
-                  className={`w-11 h-11 rounded-full flex items-center justify-center mb-2 shrink-0 ${
+                  className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center mb-1 shrink-0 ${
                     active
                       ? 'bg-[#D4AF37] text-[#0A0A0A]'
                       : 'bg-[#FFF1F2] text-[#EC4899] ring-1 ring-[#D4AF37]/25'
                   }`}
                 >
-                  <Icon className="w-5 h-5" />
+                  <Icon className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                 </span>
-                <span className="text-[11px] font-semibold leading-snug line-clamp-2">
+                <span className="text-[12px] font-semibold leading-tight line-clamp-1">
                   {catName}
                 </span>
               </button>
@@ -394,6 +452,171 @@ export const HomeView: React.FC<{ mode: 'home' | 'shop' }> = ({ mode }) => {
           })}
         </div>
       </section>
+
+      {/* Auto-Scrolling Jumia/Konga-style Promo Carousel Directly Below Shop by Category */}
+      {mode === 'home' && activePromos.length > 0 && (
+        <section
+          className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8"
+          aria-label="Featured Store Promotions"
+        >
+          <div
+            className="relative overflow-hidden rounded-2xl sm:rounded-3xl border border-[#D4AF37]/60 bg-gradient-to-r from-[#0A0A0A] via-[#260C18] to-[#BE185D] shadow-md"
+            onMouseEnter={() => setPromoPaused(true)}
+            onMouseLeave={() => setPromoPaused(false)}
+            onTouchStart={(e) => {
+              setPromoPaused(true);
+              promoTouchStartX.current = e.touches[0]?.clientX ?? null;
+            }}
+            onTouchEnd={(e) => {
+              const startX = promoTouchStartX.current;
+              const endX = e.changedTouches[0]?.clientX;
+              promoTouchStartX.current = null;
+              if (startX !== null && typeof endX === 'number' && activePromos.length > 1) {
+                const delta = endX - startX;
+                if (delta < -40) {
+                  setPromoSlide((prev) => (prev + 1) % activePromos.length);
+                } else if (delta > 40) {
+                  setPromoSlide((prev) => (prev - 1 + activePromos.length) % activePromos.length);
+                }
+              }
+              setPromoPaused(false);
+            }}
+          >
+            <div
+              className="flex transition-transform duration-500 ease-out"
+              style={{ transform: `translateX(-${promoSlide * 100}%)` }}
+            >
+              {activePromos.map((promo, idx) => {
+                const slideKey = promo.id || `promo-${idx}`;
+                const imgBroken = Boolean(failedPromoImgs[slideKey]);
+                return (
+                  <div
+                    key={slideKey}
+                    className={`w-full shrink-0 py-4 sm:py-6 ${
+                      activePromos.length > 1 ? 'px-11 sm:px-16 pb-9 sm:pb-10' : 'px-5 sm:px-8'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-4 sm:gap-8">
+                      <div className="flex-1 min-w-0">
+                        <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-[#D4AF37]">
+                          House of Omotuns Promo
+                        </p>
+                        <h2 className="mt-1 font-display text-lg sm:text-2xl lg:text-3xl font-bold text-white leading-tight text-balance">
+                          {promo.title}
+                        </h2>
+                        {promo.subtitle && (
+                          <p className="mt-1 text-xs sm:text-sm text-pink-100/90 max-w-2xl line-clamp-2 leading-relaxed">
+                            {promo.subtitle}
+                          </p>
+                        )}
+                        {promo.endsAt && (
+                          <p className="mt-1.5 text-[11px] font-medium text-[#FDE68A] tabular-nums">
+                            Offer valid until{' '}
+                            {new Date(promo.endsAt).toLocaleDateString('en-NG', {
+                              month: 'short',
+                              day: 'numeric',
+                              year: 'numeric',
+                            })}
+                          </p>
+                        )}
+
+                        <div className="mt-3.5 flex flex-wrap items-center gap-3">
+                          {/^https?:\/\//i.test(promo.buttonLink || '') ? (
+                            <a
+                              href={promo.buttonLink}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="min-h-[40px] px-5 py-2 rounded-xl bg-[#D4AF37] text-[#0A0A0A] hover:bg-[#EC4899] hover:text-white text-xs sm:text-sm font-bold transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0"
+                            >
+                              <span>{promo.buttonText || 'Shop Now'}</span>
+                              <ArrowRight className="w-4 h-4" />
+                            </a>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handlePromoAction(promo)}
+                              className="min-h-[40px] px-5 py-2 rounded-xl bg-[#D4AF37] text-[#0A0A0A] hover:bg-[#EC4899] hover:text-white text-xs sm:text-sm font-bold transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              <span>{promo.buttonText || 'Shop Now'}</span>
+                              <ArrowRight className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="w-24 h-24 sm:w-36 sm:h-36 md:w-40 md:h-40 rounded-xl sm:rounded-2xl overflow-hidden border border-[#D4AF37]/60 bg-[#0A0A0A] shrink-0 shadow-lg">
+                        {!imgBroken && promo.imageUrl ? (
+                          <img
+                            src={promo.imageUrl}
+                            alt={promo.title}
+                            referrerPolicy="no-referrer"
+                            onError={() =>
+                              setFailedPromoImgs((prev) => ({ ...prev, [slideKey]: true }))
+                            }
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <img
+                            src={BRAND_LOGO_URL}
+                            alt="House of Omotuns"
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-contain p-2"
+                          />
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {activePromos.length > 1 && (
+              <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPromoSlide((prev) => (prev - 1 + activePromos.length) % activePromos.length)
+                  }
+                  aria-label="Previous promo"
+                  className="absolute left-2 sm:left-3 top-1/2 -translate-y-1/2 z-20 w-8 h-8 sm:w-10 sm:h-10 rounded-full bg-[#0A0A0A]/80 border border-[#D4AF37]/60 text-[#D4AF37] hover:bg-[#D4AF37] hover:text-[#0A0A0A] flex items-center justify-center transition-colors cursor-pointer"
+                >
+                  <ChevronLeft className="w-4 h-4 sm:w-5 sm:h-5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPromoSlide((prev) => (prev + 1) % activePromos.length)}
+                  aria-label="Next promo"
+                  className="absolute right-2 sm:right-3 top-1/2 -translate-y-1/2 z-20 w-8 h-8 sm:w-10 sm:h-10 rounded-full bg-[#0A0A0A]/80 border border-[#D4AF37]/60 text-[#D4AF37] hover:bg-[#D4AF37] hover:text-[#0A0A0A] flex items-center justify-center transition-colors cursor-pointer"
+                >
+                  <ChevronRight className="w-4 h-4 sm:w-5 sm:h-5" />
+                </button>
+
+                <div
+                  className="absolute bottom-2.5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5"
+                  role="tablist"
+                  aria-label="Promo slides"
+                >
+                  {activePromos.map((promo, idx) => (
+                    <button
+                      key={promo.id || idx}
+                      type="button"
+                      role="tab"
+                      aria-selected={promoSlide === idx}
+                      aria-label={`View promo ${idx + 1}`}
+                      onClick={() => setPromoSlide(idx)}
+                      className={`h-2 rounded-full transition-all cursor-pointer ${
+                        promoSlide === idx
+                          ? 'w-6 bg-[#D4AF37]'
+                          : 'w-2 bg-white/40 hover:bg-white/75'
+                      }`}
+                    />
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+        </section>
+      )}
 
       {/* Flash Sales Section (shown on Home mode when flash sale items exist) */}
       {mode === 'home' && flashSaleProducts.length > 0 && (
