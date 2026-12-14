@@ -26,7 +26,15 @@ import {
 import { useStore } from '../context/StoreContext';
 import { BLOG_ARTICLES } from '../data/blogData';
 import { resolveBrandAssetUrl } from '../data/brandAssets';
-import { BRAND_LOGO_URL, CATEGORIES, CategoryName, HERO_LOGO_URL, PromoBanner } from '../types';
+import {
+  BRAND_LOGO_URL,
+  CATEGORIES,
+  CategoryName,
+  getProductCategories,
+  HERO_LOGO_URL,
+  productHasCategory,
+  PromoBanner,
+} from '../types';
 import { formatNaira } from '../utils/format';
 import { AdSlot } from './AdSlot';
 import { ContactStrip } from './ContactStrip';
@@ -163,18 +171,23 @@ export const HomeView: React.FC<{ mode: 'home' | 'shop' }> = ({ mode }) => {
   }, [visibleProducts]);
 
   const flashSaleProducts = useMemo(
-    () => visibleProducts.filter((p) => p.isFlashSale || p.oldPrice > p.price).slice(0, 4),
+    () =>
+      visibleProducts
+        .filter((p) => productHasCategory(p, 'Flash Deals') || p.isFlashSale || p.oldPrice > p.price)
+        .slice(0, 4),
     [visibleProducts]
   );
 
   const filteredProducts = useMemo(() => {
     let list = visibleProducts;
     if (selectedCategory === 'Flash Deals') {
-      list = list.filter((p) => p.category === 'Flash Deals' || p.isFlashSale || p.oldPrice > p.price);
+      list = list.filter(
+        (p) => productHasCategory(p, 'Flash Deals') || p.isFlashSale || p.oldPrice > p.price
+      );
     } else if (selectedCategory === 'New Arrivals') {
-      list = list.filter((p) => p.category === 'New Arrivals' || p.isNewArrival);
+      list = list.filter((p) => productHasCategory(p, 'New Arrivals') || p.isNewArrival);
     } else if (selectedCategory !== 'All') {
-      list = list.filter((p) => p.category === selectedCategory);
+      list = list.filter((p) => productHasCategory(p, selectedCategory));
     }
     if (collectionTab === 'Trending') list = list.filter((p) => p.isTrending);
     if (collectionTab === 'Best Sellers') list = list.filter((p) => p.isBestSeller);
@@ -185,7 +198,7 @@ export const HomeView: React.FC<{ mode: 'home' | 'shop' }> = ({ mode }) => {
       list = list.filter(
         (p) =>
           p.name.toLowerCase().includes(q) ||
-          p.category.toLowerCase().includes(q) ||
+          getProductCategories(p).some((c) => c.toLowerCase().includes(q)) ||
           p.description.toLowerCase().includes(q)
       );
     }

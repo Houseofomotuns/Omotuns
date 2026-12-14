@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { AppInstallTopBar, PWAInstallButton } from '../hooks/usePWAInstall';
-import { AppRoute, Product } from '../types';
+import { AppRoute, getProductCategories, Product } from '../types';
 import { formatNaira } from '../utils/format';
 import { getReliableProductImage } from '../utils/productCopy';
 
@@ -54,7 +54,9 @@ export const Header: React.FC = () => {
       const nameLower = p.name.toLowerCase();
       if (nameLower.startsWith(q)) nameStartsWith.push(p);
       else if (nameLower.includes(q)) nameIncludes.push(p);
-      else if (p.category.toLowerCase().includes(q)) categoryMatches.push(p);
+      else if (getProductCategories(p).some((c) => c.toLowerCase().includes(q))) {
+        categoryMatches.push(p);
+      }
     }
     return [...nameStartsWith, ...nameIncludes, ...categoryMatches];
   }, [products, searchQuery]);
@@ -284,7 +286,9 @@ export const Header: React.FC = () => {
                               <p className="text-xs font-semibold text-[#0A0A0A] truncate">
                                 {p.name}
                               </p>
-                              <p className="text-[11px] text-zinc-500 truncate">{p.category}</p>
+                              <p className="text-[11px] text-zinc-500 truncate">
+                                {getProductCategories(p).join(' · ')}
+                              </p>
                             </div>
                             <span className="text-xs font-bold text-[#9A7210] tabular-nums shrink-0">
                               {formatNaira(p.price)}
@@ -429,7 +433,9 @@ export const Header: React.FC = () => {
                         />
                         <div className="flex-1 min-w-0">
                           <p className="text-xs font-semibold text-[#0A0A0A] truncate">{p.name}</p>
-                          <p className="text-[11px] text-zinc-500 truncate">{p.category}</p>
+                          <p className="text-[11px] text-zinc-500 truncate">
+                            {getProductCategories(p).join(' · ')}
+                          </p>
                         </div>
                         <span className="text-xs font-bold text-[#9A7210] tabular-nums shrink-0">
                           {formatNaira(p.price)}

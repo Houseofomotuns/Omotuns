@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Heart, Play, Share2, ShoppingBag, Star, Trash2 } from 'lucide-react';
-import { BRAND_LOGO_URL, Product } from '../types';
+import { BRAND_LOGO_URL, getProductCategories, Product } from '../types';
 import { useStore } from '../context/StoreContext';
 import { calcDiscountPercent, formatNaira } from '../utils/format';
 import { getFullProductDescription, getReliableProductImage } from '../utils/productCopy';
@@ -157,9 +157,11 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
       {/* Product Metadata */}
       <div className="p-4 flex-1 flex flex-col justify-between gap-3">
         <div>
-          <div className="flex items-center justify-between gap-2 text-xs text-zinc-500">
-            <span className="font-semibold text-[#EC4899]">{product.category}</span>
-            <span className="inline-flex items-center gap-1 text-[#0A0A0A] tabular-nums">
+          <div className="flex items-center justify-between gap-2 text-xs text-zinc-500 min-w-0">
+            <span className="font-semibold text-[#EC4899] truncate">
+              {getProductCategories(product).join(' · ')}
+            </span>
+            <span className="inline-flex items-center gap-1 text-[#0A0A0A] tabular-nums shrink-0">
               <Star className="w-3.5 h-3.5 fill-[#D4AF37] text-[#D4AF37]" />
               {displayRatingAvg.toFixed(1)}
               <span className="text-zinc-400">({displayReviewCount})</span>

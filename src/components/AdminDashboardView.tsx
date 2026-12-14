@@ -59,7 +59,9 @@ import {
   Product,
   PromoBanner,
   StoreSettings,
+  getProductCategories,
   normalizeCategoryName,
+  productHasCategory,
 } from '../types';
 import { formatDateTime, formatNaira } from '../utils/format';
 import { parseProductVideo } from '../utils/video';
@@ -191,6 +193,7 @@ const EMPTY_PRODUCT: Omit<Product, 'createdAt' | 'updatedAt'> = {
   id: '',
   name: '',
   category: 'Fashion & Accessories',
+  categories: ['Fashion & Accessories'],
   price: 25000,
   oldPrice: 32000,
   stock: 15,
@@ -364,9 +367,9 @@ export const AdminDashboardView: React.FC = () => {
     const lowStock = products.filter((p) => hasAnyLowOrOutColor(p));
     const categoryCounts = CATEGORIES.map((cat) => ({
       name: cat,
-      count: products.filter((p) => p.category === cat).length,
+      count: products.filter((p) => productHasCategory(p, cat)).length,
       value: products
-        .filter((p) => p.category === cat)
+        .filter((p) => productHasCategory(p, cat))
         .reduce((sum, p) => sum + p.price * Math.max(1, getProductTotalStock(p)), 0),
     }));
     const maxVal = Math.max(1, ...categoryCounts.map((c) => c.value));
@@ -454,7 +457,12 @@ export const AdminDashboardView: React.FC = () => {
     }
     setIsNewProduct(true);
     setConfirmModalDelete(false);
-    setEditingProduct({ ...EMPTY_PRODUCT, id: `prod_${Date.now()}`, images: [] });
+    setEditingProduct({
+      ...EMPTY_PRODUCT,
+      id: `prod_${Date.now()}`,
+      categories: ['Fashion & Accessories'],
+      images: [],
+    });
     setPriceInput('25000');
     setOldPriceInput('32000');
     setStockInput('15');
@@ -472,7 +480,8 @@ export const AdminDashboardView: React.FC = () => {
     }
     setIsNewProduct(false);
     setConfirmModalDelete(false);
-    setEditingProduct({ ...p, category: normalizeCategoryName(p.category) });
+    const cats = getProductCategories(p);
+    setEditingProduct({ ...p, category: cats[0], categories: cats });
     setPriceInput(String(p.price ?? 0));
     setOldPriceInput(String(p.oldPrice ?? 0));
     const clonedVariants: ColorVariant[] = (p.colorVariants || []).map((v) => ({
@@ -704,6 +713,11 @@ export const AdminDashboardView: React.FC = () => {
       showToast('Please enter a product name', 'error');
       return;
     }
+    const selectedCategories = (editingProduct.categories || []).slice(0, 3);
+    if (selectedCategories.length === 0) {
+      showToast('Please select at least 1 category (up to 3)', 'error');
+      return;
+    }
     if (Number.isNaN(parsedPrice) || parsedPrice < 0) {
       showToast('Please enter a valid price', 'error');
       return;
@@ -740,6 +754,8 @@ export const AdminDashboardView: React.FC = () => {
       await saveProduct(
         {
           ...editingProduct,
+          category: selectedCategories[0],
+          categories: selectedCategories,
           price: parsedPrice,
           oldPrice: Number.isNaN(parsedOldPrice) ? parsedPrice : parsedOldPrice,
           stock: computedTotalStock,
@@ -1484,7 +1500,7 @@ export const AdminDashboardView: React.FC = () => {
                         {p.isVisible ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                       </button>
                     </div>
-                    <p className="text-xs text-zinc-500 mt-0.5">{p.category}</p>
+                    <p className="text-xs text-zinc-500 mt-0.5">{getProductCategories(p).join(', ')}</p>
                     <div className="flex items-center justify-between mt-2">
                       <div className="flex items-baseline gap-2">
                         <span className="font-bold text-sm text-[#9A7210] tabular-nums">
@@ -1665,7 +1681,9 @@ export const AdminDashboardView: React.FC = () => {
                           )}
                         </div>
                       </td>
-                      <td className="py-3 px-4 text-xs font-medium text-zinc-600">{p.category}</td>
+                      <td className="py-3 px-4 text-xs font-medium text-zinc-600">
+                        {getProductCategories(p).join(', ')}
+                      </td>
                       <td className="py-3 px-4 text-right tabular-nums">
                         <p className="font-bold text-[#9A7210]">{formatNaira(p.price)}</p>
                         {p.oldPrice > p.price && (
@@ -3525,24 +3543,113 @@ export const AdminDashboardView: React.FC = () => {
                   />
                 </div>
 
-                <div>
-                  <label htmlFor="admin-prod-category" className="block text-xs font-semibold text-zinc-700 mb-1.5">
-                    Category *
-                  </label>
-                  <select
-                    id="admin-prod-category"
-                    value={editingProduct.category}
-                    onChange={(e) =>
-                      setEditingProduct({ ...editingProduct, category: e.target.value as CategoryName })
-                    }
-                    className="w-full min-h-[48px] px-3.5 rounded-xl border border-pink-200 text-base sm:text-sm bg-white text-[#0A0A0A] focus:outline-none focus:ring-2 focus:ring-[#EC4899]/40 focus:border-[#EC4899]"
-                  >
-                    {CATEGORIES.map((cat) => (
-                      <option key={cat} value={cat}>
-                        {cat}
-                      </option>
-                    ))}
-                  </select>
+                <div className="sm:col-span-2 rounded-2xl bg-[#FFF1F2]/60 border border-pink-100 p-3.5 sm:p-4 space-y-3">
+                  {(() => {
+                    const selectedCategories = editingProduct.categories || [];
+                    const toggleCat = (cat: CategoryName) => {
+                      const exists = selectedCategories.includes(cat);
+                      if (exists) {
+                        const next = selectedCategories.filter((c) => c !== cat);
+                        setEditingProduct({
+                          ...editingProduct,
+                          categories: next,
+                          category: next[0] || editingProduct.category,
+                        });
+                      } else {
+                        if (selectedCategories.length >= 3) return;
+                        const next = [...selectedCategories, cat];
+                        setEditingProduct({
+                          ...editingProduct,
+                          categories: next,
+                          category: next[0],
+                        });
+                      }
+                    };
+                    const removeCat = (cat: CategoryName) => {
+                      const next = selectedCategories.filter((c) => c !== cat);
+                      setEditingProduct({
+                        ...editingProduct,
+                        categories: next,
+                        category: next[0] || editingProduct.category,
+                      });
+                    };
+
+                    return (
+                      <>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-zinc-800">
+                            Categories * (Select 1 to 3)
+                          </span>
+                          <span
+                            className={`text-xs font-bold tabular-nums ${
+                              selectedCategories.length === 0
+                                ? 'text-rose-600'
+                                : selectedCategories.length >= 3
+                                ? 'text-[#9A7210]'
+                                : 'text-[#EC4899]'
+                            }`}
+                          >
+                            {selectedCategories.length} of 3 selected
+                          </span>
+                        </div>
+
+                        {/* Selected Category Chips above the list */}
+                        {selectedCategories.length > 0 ? (
+                          <div className="flex flex-wrap gap-1.5">
+                            {selectedCategories.map((cat) => (
+                              <span
+                                key={cat}
+                                className="inline-flex items-center gap-1.5 pl-3 pr-1.5 py-1 rounded-full bg-[#0A0A0A] text-[#D4AF37] border border-[#D4AF37]/50 text-xs font-semibold"
+                              >
+                                <span>{cat}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => removeCat(cat)}
+                                  aria-label={`Remove ${cat}`}
+                                  className="w-4 h-4 rounded-full hover:bg-white/15 flex items-center justify-center cursor-pointer"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          <p className="text-xs text-rose-600 font-medium">
+                            Please choose at least 1 category below.
+                          </p>
+                        )}
+
+                        {/* Multi-Select Checkboxes */}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {CATEGORIES.map((cat) => {
+                            const checked = selectedCategories.includes(cat);
+                            const atLimit = !checked && selectedCategories.length >= 3;
+                            return (
+                              <label
+                                key={cat}
+                                className={`min-h-[42px] px-3 py-2 rounded-xl border text-xs font-semibold flex items-center gap-2.5 transition-colors select-none ${
+                                  checked
+                                    ? 'bg-white border-[#EC4899] text-[#0A0A0A] ring-1 ring-[#EC4899]/30 cursor-pointer'
+                                    : atLimit
+                                    ? 'bg-zinc-50 border-zinc-200 text-zinc-400 opacity-60 cursor-not-allowed'
+                                    : 'bg-white border-pink-200 text-zinc-700 hover:border-[#D4AF37] cursor-pointer'
+                                }`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  disabled={atLimit}
+                                  onChange={() => toggleCat(cat)}
+                                  className="w-4 h-4 rounded border-pink-300 text-[#EC4899] accent-[#EC4899] shrink-0 cursor-pointer disabled:cursor-not-allowed"
+                                />
+                                <span className="leading-snug">{cat}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </>
+                    );
+                  })()}
                 </div>
 
                 <div>

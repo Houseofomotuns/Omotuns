@@ -65,6 +65,7 @@ import {
   ReviewStatus,
   StoreSettings,
   UserProfile,
+  normalizeCategoryList,
   normalizeCategoryName,
 } from '../types';
 import {
@@ -599,6 +600,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const syncedPaystackOrdersRef = useRef<Set<string>>(new Set());
   const quotaHitRef = useRef(false);
   const productsFetchGenRef = useRef(0);
+  const productsCategoriesColRef = useRef<boolean | null>(null);
   const selectedProductIdRef = useRef<string | null>(selectedProductId);
   selectedProductIdRef.current = selectedProductId;
 
@@ -888,22 +890,33 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     try {
       // Fetch lightweight ordered catalog metadata first (~19 KB) so Postgres never hits 57014
       // statement timeout sorting/serializing ~14 MB of base64 images in a single unpaginated query.
-      const metaBase = isAdmin
-        ? client
-            .from('products')
-            .select(
-              'id,name,price,description,video_url,category,stock,is_active,created_at'
-            )
-        : client
-            .from('products')
-            .select(
-              'id,name,price,description,video_url,category,stock,is_active,created_at'
-            )
-            .eq('is_active', true);
+      const buildMetaSelect = (withCategoriesCol: boolean) => {
+        const cols = withCategoriesCol
+          ? 'id,name,price,description,video_url,category,categories,stock,is_active,created_at'
+          : 'id,name,price,description,video_url,category,stock,is_active,created_at';
+        return isAdmin
+          ? client.from('products').select(cols)
+          : client.from('products').select(cols).eq('is_active', true);
+      };
 
-      const { data: metaData, error: metaError } = await metaBase.order('created_at', {
-        ascending: false,
-      });
+      const tryWithCategoriesCol = productsCategoriesColRef.current !== false;
+      let { data: metaData, error: metaError } = await buildMetaSelect(tryWithCategoriesCol).order(
+        'created_at',
+        { ascending: false }
+      );
+
+      if (
+        metaError &&
+        tryWithCategoriesCol &&
+        String((metaError as { code?: string }).code || '') === '42703'
+      ) {
+        productsCategoriesColRef.current = false;
+        const retryRes = await buildMetaSelect(false).order('created_at', { ascending: false });
+        metaData = retryRes.data;
+        metaError = retryRes.error;
+      } else if (!metaError && tryWithCategoriesCol) {
+        productsCategoriesColRef.current = true;
+      }
 
       if (gen !== productsFetchGenRef.current) return;
 
@@ -913,7 +926,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
 
       const lightRows = (
-        Array.isArray(metaData) ? (metaData as SupabaseProductRow[]) : []
+        Array.isArray(metaData) ? (metaData as unknown as SupabaseProductRow[]) : []
       ).filter((row) => Boolean(row?.id) && !DEMO_PRODUCT_IDS.has(String(row.id)));
 
       if (lightRows.length === 0) {
@@ -924,15 +937,17 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       const fetchChunkWithFallback = async (ids: string[]): Promise<SupabaseProductRow[]> => {
         if (ids.length === 0 || gen !== productsFetchGenRef.current) return [];
+        const chunkCols =
+          productsCategoriesColRef.current === true
+            ? 'id,name,price,description,image_url,images,video_url,category,categories,stock,is_active,created_at'
+            : 'id,name,price,description,image_url,images,video_url,category,stock,is_active,created_at';
         const { data, error } = await client
           .from('products')
-          .select(
-            'id,name,price,description,image_url,images,video_url,category,stock,is_active,created_at'
-          )
+          .select(chunkCols)
           .in('id', ids);
 
         if (!error) {
-          return Array.isArray(data) ? (data as SupabaseProductRow[]) : [];
+          return Array.isArray(data) ? (data as unknown as SupabaseProductRow[]) : [];
         }
 
         if (ids.length > 1) {
@@ -944,18 +959,20 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           return [...left, ...right];
         }
 
+        const fallbackCols =
+          productsCategoriesColRef.current === true
+            ? 'id,name,price,description,image_url,video_url,category,categories,stock,is_active,created_at'
+            : 'id,name,price,description,image_url,video_url,category,stock,is_active,created_at';
         const { data: fallbackData, error: fallbackError } = await client
           .from('products')
-          .select(
-            'id,name,price,description,image_url,video_url,category,stock,is_active,created_at'
-          )
+          .select(fallbackCols)
           .eq('id', ids[0]);
 
         if (fallbackError) {
           console.error(`Supabase product ${ids[0]} fetch error:`, fallbackError);
           return [];
         }
-        return Array.isArray(fallbackData) ? (fallbackData as SupabaseProductRow[]) : [];
+        return Array.isArray(fallbackData) ? (fallbackData as unknown as SupabaseProductRow[]) : [];
       };
 
       const hydratedById = new Map<string, Product>();
@@ -2768,10 +2785,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const cleanImages = product.images
         .filter((img): img is string => typeof img === 'string' && img.trim().length > 0)
         .slice(0, 8);
+      const categoriesList = normalizeCategoryList(product.categories, product.category);
+      const categoryCsv = categoriesList.join(', ');
 
       const baseFields = {
         name: product.name.trim().slice(0, 120),
-        category: product.category,
+        category: categoriesList[0],
+        categories: categoriesList,
         price: Math.max(0, Number(product.price) || 0),
         oldPrice: Math.max(0, Number(product.oldPrice || product.price) || 0),
         stock: computedStock,
@@ -2781,10 +2801,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         images: cleanImages,
         videoUrl: (product.videoUrl || '').trim().slice(0, 500),
         description: product.description.trim().slice(0, 2500),
-        isFlashSale: Boolean(product.isFlashSale),
+        isFlashSale: Boolean(product.isFlashSale) || categoriesList.includes('Flash Deals'),
         isTrending: Boolean(product.isTrending),
         isBestSeller: Boolean(product.isBestSeller),
-        isNewArrival: Boolean(product.isNewArrival),
+        isNewArrival: Boolean(product.isNewArrival) || categoriesList.includes('New Arrivals'),
         isVisible: Boolean(product.isVisible),
         ratingAvg: Math.min(5, Math.max(0, Number(product.ratingAvg ?? 5))),
         reviewCount: Math.max(0, Number(product.reviewCount ?? 0)),
@@ -2803,7 +2823,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       const nowIso = new Date().toISOString();
       const existsInSupabase = supabaseProducts.some((p) => p.id === id);
-      const supabasePayload = {
+      const baseSupabasePayload = {
         id,
         name: baseFields.name,
         price: baseFields.price,
@@ -2811,16 +2831,34 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         image_url: baseFields.images[0] || '',
         images: baseFields.images,
         video_url: baseFields.videoUrl,
-        category: baseFields.category,
+        category: categoryCsv,
         stock: baseFields.stock,
         is_active: baseFields.isVisible,
       };
 
       try {
         const writeClient = getSupabaseWriteClient();
-        const { error } = await writeClient
+        const tryCategoriesCol = productsCategoriesColRef.current !== false;
+        const upsertPayload: Record<string, unknown> = tryCategoriesCol
+          ? { ...baseSupabasePayload, categories: categoriesList }
+          : baseSupabasePayload;
+        let { error } = await writeClient
           .from('products')
-          .upsert(supabasePayload, { onConflict: 'id' });
+          .upsert(upsertPayload, { onConflict: 'id' });
+
+        if (
+          error &&
+          tryCategoriesCol &&
+          String((error as { code?: string }).code || '') === '42703'
+        ) {
+          productsCategoriesColRef.current = false;
+          const retryRes = await writeClient
+            .from('products')
+            .upsert(baseSupabasePayload, { onConflict: 'id' });
+          error = retryRes.error;
+        } else if (!error && tryCategoriesCol) {
+          productsCategoriesColRef.current = true;
+        }
 
         if (error) {
           throw new Error(error.message || 'Could not save product to Supabase.');
@@ -2862,7 +2900,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const nowIso = new Date().toISOString();
       const baseTs = Date.now();
       const prepared: Product[] = [];
-      const payloads: Array<{
+      const basePayloads: Array<{
         id: string;
         name: string;
         price: number;
@@ -2874,6 +2912,19 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         stock: number;
         is_active: boolean;
       }> = [];
+      const extendedPayloads: Array<{
+        id: string;
+        name: string;
+        price: number;
+        description: string;
+        image_url: string;
+        images: string[];
+        video_url: string;
+        category: string;
+        categories: CategoryName[];
+        stock: number;
+        is_active: boolean;
+      }> = [];
 
       validItems.forEach((product, idx) => {
         const id = sanitizeId(product.id || `prod_${baseTs}_${idx}`);
@@ -2881,6 +2932,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           .filter((img): img is string => typeof img === 'string' && img.trim().length > 0)
           .slice(0, 8);
         const images = cleanImages.length > 0 ? cleanImages : [BRAND_LOGO_URL];
+        const categoriesList = normalizeCategoryList(product.categories, product.category);
+        const categoryCsv = categoriesList.join(', ');
         const price = Math.max(0, Number(product.price) || 0);
         const oldPrice = Math.max(0, Number(product.oldPrice || price) || 0);
         const stock = Math.max(0, Math.floor(Number(product.stock) || 0));
@@ -2889,7 +2942,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const videoUrl = (product.videoUrl || '').trim().slice(0, 500);
         const isVisible = product.isVisible !== false;
 
-        payloads.push({
+        const baseRow = {
           id,
           name,
           price,
@@ -2897,15 +2950,21 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           image_url: images[0] || '',
           images,
           video_url: videoUrl,
-          category: product.category,
+          category: categoryCsv,
           stock,
           is_active: isVisible,
+        };
+        basePayloads.push(baseRow);
+        extendedPayloads.push({
+          ...baseRow,
+          categories: categoriesList,
         });
 
         prepared.push({
           id,
           name,
-          category: product.category,
+          category: categoriesList[0],
+          categories: categoriesList,
           price,
           oldPrice,
           stock,
@@ -2915,10 +2974,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           images,
           videoUrl,
           description,
-          isFlashSale: Boolean(product.isFlashSale),
+          isFlashSale: Boolean(product.isFlashSale) || categoriesList.includes('Flash Deals'),
           isTrending: Boolean(product.isTrending ?? true),
           isBestSeller: Boolean(product.isBestSeller),
-          isNewArrival: Boolean(product.isNewArrival ?? true),
+          isNewArrival: Boolean(product.isNewArrival ?? true) || categoriesList.includes('New Arrivals'),
           isVisible,
           ratingAvg: 5,
           reviewCount: 0,
@@ -2931,9 +2990,25 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const BATCH_SIZE = 5;
       let savedCount = 0;
 
-      for (let i = 0; i < payloads.length; i += BATCH_SIZE) {
-        const chunk = payloads.slice(i, i + BATCH_SIZE);
-        const { error } = await writeClient.from('products').upsert(chunk, { onConflict: 'id' });
+      for (let i = 0; i < basePayloads.length; i += BATCH_SIZE) {
+        const tryCategoriesCol = productsCategoriesColRef.current !== false;
+        const chunk = tryCategoriesCol
+          ? extendedPayloads.slice(i, i + BATCH_SIZE)
+          : basePayloads.slice(i, i + BATCH_SIZE);
+        let { error } = await writeClient.from('products').upsert(chunk, { onConflict: 'id' });
+        if (
+          error &&
+          tryCategoriesCol &&
+          String((error as { code?: string }).code || '') === '42703'
+        ) {
+          productsCategoriesColRef.current = false;
+          const retryRes = await writeClient
+            .from('products')
+            .upsert(basePayloads.slice(i, i + BATCH_SIZE), { onConflict: 'id' });
+          error = retryRes.error;
+        } else if (!error && tryCategoriesCol) {
+          productsCategoriesColRef.current = true;
+        }
         if (error) {
           throw new Error(error.message || 'Could not save products.');
         }

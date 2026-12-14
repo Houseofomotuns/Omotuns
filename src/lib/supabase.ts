@@ -1,5 +1,10 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { DEFAULT_PROMO_IMAGE, Product, PromoBanner, normalizeCategoryName } from '../types';
+import {
+  DEFAULT_PROMO_IMAGE,
+  Product,
+  PromoBanner,
+  normalizeCategoryList,
+} from '../types';
 
 const env = (import.meta as { env?: Record<string, string | undefined> }).env || {};
 
@@ -34,7 +39,7 @@ export const supabase: SupabaseClient = createSupabaseClientWithConfig(
 );
 
 /**
- * Uses an admin-supplied Supabase key from localStorage (if provided on /admin/migrate)
+ * Uses an admin-supplied Supabase key from localStorage (if provided)
  * or falls back to the configured app anon key.
  */
 export function getSupabaseWriteClient(): SupabaseClient {
@@ -58,6 +63,7 @@ export interface SupabaseProductRow {
   images?: unknown;
   video_url?: string | null;
   category?: string | null;
+  categories?: unknown;
   stock?: number | string | null;
   is_active?: boolean | null;
   created_at?: string | null;
@@ -65,7 +71,8 @@ export interface SupabaseProductRow {
 }
 
 export function mapSupabaseRowToProduct(row: SupabaseProductRow): Product {
-  const category = normalizeCategoryName(row.category);
+  const categories = normalizeCategoryList(row.categories, row.category);
+  const category = categories[0];
   const price = Math.max(0, Number(row.price) || 0);
   const imagesArr = Array.isArray(row.images)
     ? row.images.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
@@ -82,6 +89,7 @@ export function mapSupabaseRowToProduct(row: SupabaseProductRow): Product {
     id: String(row.id),
     name: String(row.name || 'Untitled Product').trim() || 'Untitled Product',
     category,
+    categories,
     price,
     oldPrice: price,
     stock: stockNum,
@@ -90,10 +98,10 @@ export function mapSupabaseRowToProduct(row: SupabaseProductRow): Product {
     images,
     videoUrl: typeof row.video_url === 'string' ? row.video_url.trim() : '',
     description: typeof row.description === 'string' ? row.description : '',
-    isFlashSale: category === 'Flash Deals',
+    isFlashSale: categories.includes('Flash Deals'),
     isTrending: true,
     isBestSeller: true,
-    isNewArrival: category === 'New Arrivals',
+    isNewArrival: categories.includes('New Arrivals'),
     isVisible: row.is_active !== false,
     ratingAvg: 5,
     reviewCount: 0,

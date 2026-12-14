@@ -48,6 +48,59 @@ export function normalizeCategoryName(raw: string | undefined | null): CategoryN
   return 'Fashion & Accessories';
 }
 
+export function normalizeCategoryList(
+  rawCategories?: unknown,
+  fallbackCategory?: string | null
+): CategoryName[] {
+  const collected: CategoryName[] = [];
+  const pushUnique = (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const normalized = normalizeCategoryName(trimmed);
+    if (!collected.includes(normalized)) {
+      collected.push(normalized);
+    }
+  };
+
+  if (Array.isArray(rawCategories)) {
+    for (const entry of rawCategories) {
+      if (typeof entry === 'string') {
+        for (const part of entry.split(',')) {
+          pushUnique(part);
+        }
+      }
+    }
+  } else if (typeof rawCategories === 'string' && rawCategories.trim()) {
+    for (const part of rawCategories.split(',')) {
+      pushUnique(part);
+    }
+  }
+
+  if (collected.length === 0 && typeof fallbackCategory === 'string' && fallbackCategory.trim()) {
+    for (const part of fallbackCategory.split(',')) {
+      pushUnique(part);
+    }
+  }
+
+  if (collected.length === 0) {
+    return ['Fashion & Accessories'];
+  }
+  return collected.slice(0, 3);
+}
+
+export function getProductCategories(
+  product: Pick<Product, 'category' | 'categories'>
+): CategoryName[] {
+  return normalizeCategoryList(product.categories, product.category);
+}
+
+export function productHasCategory(
+  product: Pick<Product, 'category' | 'categories'>,
+  target: CategoryName
+): boolean {
+  return getProductCategories(product).includes(target);
+}
+
 export const NIGERIAN_STATES = [
   'Lagos',
   'Abuja (FCT)',
@@ -117,6 +170,7 @@ export interface Product {
   id: string;
   name: string;
   category: CategoryName;
+  categories?: CategoryName[];
   price: number;
   oldPrice: number;
   stock: number;

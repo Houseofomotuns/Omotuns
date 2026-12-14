@@ -22,7 +22,7 @@ import {
   ZoomIn,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { BRAND_LOGO_URL } from '../types';
+import { BRAND_LOGO_URL, getProductCategories } from '../types';
 import { calcDiscountPercent, formatDateTime, formatNaira, getStockBadge } from '../utils/format';
 import { getFullProductDescription, getReliableProductImage } from '../utils/productCopy';
 import { triggerProductShare } from '../utils/share';
@@ -232,8 +232,14 @@ export const ProductDetailView: React.FC = () => {
 
   const relatedProducts = useMemo(() => {
     if (!product) return [];
+    const targetCats = new Set(getProductCategories(product));
     return products
-      .filter((p) => p.isVisible && p.id !== product.id && p.category === product.category)
+      .filter(
+        (p) =>
+          p.isVisible &&
+          p.id !== product.id &&
+          getProductCategories(p).some((c) => targetCats.has(c))
+      )
       .slice(0, 4);
   }, [products, product]);
 
@@ -858,7 +864,9 @@ export const ProductDetailView: React.FC = () => {
         <div className="lg:col-span-5 space-y-6 bg-white rounded-3xl border border-pink-100 p-6 sm:p-8">
           <div>
             <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500">
-              <span className="font-semibold text-pink-600">{product.category}</span>
+              <span className="font-semibold text-pink-600">
+                {getProductCategories(product).join(' · ')}
+              </span>
               <span aria-hidden="true">·</span>
               <span
                 className={`font-semibold ${
@@ -1405,7 +1413,7 @@ export const ProductDetailView: React.FC = () => {
       {relatedProducts.length > 0 && (
         <section className="mt-14 pt-10 border-t border-pink-100">
           <h2 className="font-display text-2xl font-semibold text-zinc-900 mb-6">
-            More from {product.category}
+            More from {getProductCategories(product).join(' & ')}
           </h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
             {relatedProducts.map((rel) => (
