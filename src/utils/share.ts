@@ -1,3 +1,5 @@
+import { SUPABASE_URL } from '../lib/supabase';
+
 const DEFAULT_CANONICAL_ORIGIN = 'https://houseofomotuns.com';
 
 export function getProductSharePreviewUrl(productId: string): string {
@@ -9,7 +11,7 @@ export function getProductSharePreviewUrl(productId: string): string {
     return `${explicitPreviewBase}?id=${encodedId}`;
   }
 
-  const supabaseBase = (env.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const supabaseBase = SUPABASE_URL.trim().replace(/\/+$/, '');
   if (supabaseBase && !supabaseBase.includes('YOUR-PROJECT')) {
     return `${supabaseBase}/functions/v1/share-preview?id=${encodedId}`;
   }

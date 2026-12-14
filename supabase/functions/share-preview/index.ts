@@ -43,6 +43,7 @@ function isJpgOrPngUrl(url: string): boolean {
 }
 
 function normalizeOgImage(candidates: Array<string | undefined | null>): string {
+  const validHttpsFallbacks: string[] = [];
   for (const raw of candidates) {
     const clean = (raw || '').trim();
     if (!clean || clean.startsWith('data:') || isWebpUrl(clean)) continue;
@@ -56,13 +57,9 @@ function normalizeOgImage(candidates: Array<string | undefined | null>): string 
     }
     if (!abs) continue;
     if (isJpgOrPngUrl(abs)) return abs;
-    if (abs.includes('supabase.co/storage') || abs.includes('firebasestorage.googleapis.com')) {
-      // If stored without explicit .jpg/.png path suffix, keep only if verified non-webp,
-      // otherwise prefer explicit .jpg/.png candidates or fallback .jpg.
-      continue;
-    }
+    validHttpsFallbacks.push(abs);
   }
-  return FALLBACK_OG_IMAGE;
+  return validHttpsFallbacks[0] || FALLBACK_OG_IMAGE;
 }
 
 function formatOgDescription(rawDescription: string, productName: string): string {
@@ -73,9 +70,13 @@ function formatOgDescription(rawDescription: string, productName: string): strin
 }
 
 async function fetchFromSupabase(productId: string): Promise<ProductPreviewData | null> {
-  const supabaseUrl = Deno.env.get('SUPABASE_URL')?.replace(/\/+$/, '');
+  const supabaseUrl = (
+    Deno.env.get('SUPABASE_URL') || 'https://ohlnejmtkveqvophtnsh.supabase.co'
+  ).replace(/\/+$/, '');
   const supabaseKey =
-    Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || Deno.env.get('SUPABASE_ANON_KEY');
+    Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ||
+    Deno.env.get('SUPABASE_ANON_KEY') ||
+    'sb_publishable_5M4WIK_VOiTebsM6PN4NNg_lPPSdB1O';
   if (!supabaseUrl || !supabaseKey) return null;
 
   try {

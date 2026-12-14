@@ -35,6 +35,12 @@ import {
   OperationType,
 } from '../lib/firebase';
 import {
+  SupabaseProductRow,
+  getSupabaseWriteClient,
+  mapSupabaseRowToProduct,
+  supabase,
+} from '../lib/supabase';
+import {
   ADMIN_EMAIL,
   AppRoute,
   BRAND_LOGO_URL,
@@ -87,13 +93,6 @@ import {
 
 const CANONICAL_SITE_ORIGIN = 'https://houseofomotuns.com';
 const DEFAULT_OG_IMAGE = `${CANONICAL_SITE_ORIGIN}/assets/aistudio/house-of-omotuns-logo_5c1c4840.jpg`;
-
-function extractProductVideoUrl(raw: Record<string, unknown>): string {
-  const direct = typeof raw.videoUrl === 'string' ? raw.videoUrl.trim() : '';
-  if (direct) return direct.slice(0, 500);
-  const snake = typeof raw.video_url === 'string' ? raw.video_url.trim() : '';
-  return snake ? snake.slice(0, 500) : '';
-}
 
 function toAbsoluteOgImageUrl(rawUrl?: string | null): string {
   const clean = (rawUrl || '').trim();
@@ -553,7 +552,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [selectedCategory, setSelectedCategory] = useState<CategoryName | 'All'>('All');
   const [searchQuery, setSearchQuery] = useState('');
 
-  const [firestoreProducts, setFirestoreProducts] = useState<Product[]>([]);
+  const [supabaseProducts, setSupabaseProducts] = useState<Product[]>([]);
   const [hasLoadedProducts, setHasLoadedProducts] = useState(false);
   const [categories, setCategories] = useState<Category[]>(DEFAULT_CATEGORIES);
   const [banner, setBanner] = useState<Banner>(DEFAULT_BANNER);
@@ -588,7 +587,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [showWelcomeModal, setShowWelcomeModal] = useState(false);
-  const purgedDemoProductsRef = useRef(false);
   const purgedStuckOrdersRef = useRef(false);
   const syncedPaystackOrdersRef = useRef<Set<string>>(new Set());
   const quotaHitRef = useRef(false);
@@ -623,8 +621,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const isAdmin = Boolean(user && user.email?.toLowerCase() === ADMIN_EMAIL && user.emailVerified);
 
-  // Storefront products come exclusively from Firestore `products` collection
-  const products = firestoreProducts;
+  // Storefront products come exclusively from Supabase `products` table
+  const products = supabaseProducts;
 
   // Live-synced cart: always resolves price, name, and color-specific image from live products catalog
   const cart = useMemo<CartItem[]>(() => {
@@ -871,51 +869,55 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, [isAdmin, showToast]);
 
-  // Live Products Subscription from Firestore (updates instantly across all devices without refresh)
-  useEffect(() => {
-    const productsQuery = isAdmin
-      ? collection(db, 'products')
-      : query(collection(db, 'products'), where('isVisible', '==', true));
+  // Live Products Loader & Realtime Subscription from Supabase `products` table
+  const fetchProductsFromSupabase = useCallback(async () => {
+    try {
+      const baseQuery = isAdmin
+        ? getSupabaseWriteClient().from('products').select('*')
+        : supabase.from('products').select('*').eq('is_active', true);
 
-    const unsubProducts = onSnapshot(
-      productsQuery,
-      (snap) => {
-        const demoDocs = snap.docs.filter((d) => DEMO_PRODUCT_IDS.has(d.id));
-        if (isAdmin && demoDocs.length > 0 && !purgedDemoProductsRef.current && !quotaHitRef.current) {
-          purgedDemoProductsRef.current = true;
-          const cleanupBatch = writeBatch(db);
-          demoDocs.forEach((d) => cleanupBatch.delete(doc(db, 'products', d.id)));
-          cleanupBatch.commit().catch(() => {
-            // Silently ignore if offline or quota reached; demo items stay hidden by filter
-          });
-        }
-
-        const list = snap.docs
-          .filter((d) => !DEMO_PRODUCT_IDS.has(d.id))
-          .map((d) => {
-            const rawData = d.data() as Record<string, unknown>;
-            const data = rawData as Omit<Product, 'id'>;
-            return {
-              id: d.id,
-              ...data,
-              videoUrl: extractProductVideoUrl(rawData),
-              category: normalizeCategoryName(data.category),
-            };
-          });
-        setFirestoreProducts(list);
-        if (!snap.metadata.fromCache || list.length > 0 || demoDocs.length > 0) {
-          setHasLoadedProducts(true);
-        }
-      },
-      (error) => {
-        handleTransientOrQuotaListenerError(error, OperationType.LIST, 'products');
+      const { data, error } = await baseQuery.order('created_at', { ascending: false });
+      if (error) {
+        console.error('Supabase products fetch error:', error);
+        return;
       }
-    );
+      const rows = Array.isArray(data) ? (data as SupabaseProductRow[]) : [];
+      const list = rows
+        .filter((row) => Boolean(row?.id) && !DEMO_PRODUCT_IDS.has(String(row.id)))
+        .map((row) => mapSupabaseRowToProduct(row));
+      setSupabaseProducts(list);
+    } catch (err) {
+      console.error('Supabase products fetch error:', err);
+    } finally {
+      setHasLoadedProducts(true);
+    }
+  }, [isAdmin]);
+
+  useEffect(() => {
+    void fetchProductsFromSupabase();
+
+    let channel: ReturnType<typeof supabase.channel> | null = null;
+    try {
+      channel = supabase
+        .channel('public:products')
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'products' },
+          () => {
+            void fetchProductsFromSupabase();
+          }
+        )
+        .subscribe();
+    } catch {
+      // Realtime optional; direct fetches still run on load and every mutation
+    }
 
     return () => {
-      unsubProducts();
+      if (channel) {
+        void supabase.removeChannel(channel);
+      }
     };
-  }, [isAdmin, handleTransientOrQuotaListenerError]);
+  }, [fetchProductsFromSupabase]);
 
   // Live Settings, Categories, Banners, and Reviews Subscriptions from Firestore (cloud-synced across all devices)
   useEffect(() => {
@@ -1021,9 +1023,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const syncFromFirestore = useCallback(async (options?: { silentToast?: boolean }) => {
     setSyncingFromCloud(true);
     try {
-      const productsQuery = isAdmin
-        ? collection(db, 'products')
-        : query(collection(db, 'products'), where('isVisible', '==', true));
       const reviewsQuery = isAdmin
         ? collection(db, 'reviews')
         : query(collection(db, 'reviews'), where('status', '==', 'published'));
@@ -1043,28 +1042,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       };
 
-      const [prodSnap, catSnap, bannerSnap, settingsSnap, reviewsSnap] = await Promise.all([
-        fetchCollection(productsQuery),
+      const [, catSnap, bannerSnap, settingsSnap, reviewsSnap] = await Promise.all([
+        fetchProductsFromSupabase(),
         fetchCollection(collection(db, 'categories')),
         fetchCollection(collection(db, 'banners')),
         fetchSingleDoc(doc(db, 'settings', 'storeConfig')),
         fetchCollection(reviewsQuery),
       ]);
-
-      const prodList = prodSnap.docs
-        .filter((d) => !DEMO_PRODUCT_IDS.has(d.id))
-        .map((d) => {
-          const rawData = d.data() as Record<string, unknown>;
-          const data = rawData as Omit<Product, 'id'>;
-          return {
-            id: d.id,
-            ...data,
-            videoUrl: extractProductVideoUrl(rawData),
-            category: normalizeCategoryName(data.category),
-          };
-        });
-      setFirestoreProducts(prodList);
-      setHasLoadedProducts(true);
 
       if (!catSnap.empty) {
         const allowed = new Set<string>(CATEGORIES);
@@ -1139,13 +1123,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
 
       if (!options?.silentToast) {
-        showToast('Synced Products, Orders, Reviews & Settings from Firestore.', 'success');
+        showToast('Synced Products from Supabase & Settings from Cloud.', 'success');
       }
     } catch (error) {
       if (isFirestoreTransientOrQuotaError(error)) {
         showToast(
           isFirestoreQuotaError(error)
-            ? 'Database daily quota reached — try syncing again later.'
+            ? 'Settings database daily quota reached — products remain live from Supabase.'
             : 'Database is offline — check your internet connection.',
           'info'
         );
@@ -1155,7 +1139,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     } finally {
       setSyncingFromCloud(false);
     }
-  }, [isAdmin, user, showToast]);
+  }, [isAdmin, user, showToast, fetchProductsFromSupabase]);
 
   const migrateLocalDataToFirestore = useCallback(async (): Promise<MigrationResult | null> => {
     if (!isAdmin) {
@@ -1289,7 +1273,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           colorVariants: safeVariants,
           images: safeImages,
           ...(() => {
-            const v = extractProductVideoUrl(p as unknown as Record<string, unknown>);
+            const rawRec = p as unknown as Record<string, unknown>;
+            const v =
+              typeof rawRec.videoUrl === 'string' && rawRec.videoUrl.trim()
+                ? rawRec.videoUrl.trim().slice(0, 500)
+                : typeof rawRec.video_url === 'string' && rawRec.video_url.trim()
+                ? rawRec.video_url.trim().slice(0, 500)
+                : '';
             return v ? { videoUrl: v } : {};
           })(),
           description: String(p.description || '').trim().slice(0, 2500),
@@ -2072,6 +2062,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const applyOrderStockChange = useCallback(
     async (orderItems: OrderItem[], direction: 'deduct' | 'restore') => {
       const affectedProductIds = Array.from(new Set(orderItems.map((i) => i.productId)));
+      const writeClient = getSupabaseWriteClient();
       for (const productId of affectedProductIds) {
         const currentProduct = products.find((p) => p.id === productId);
         if (!currentProduct) continue;
@@ -2081,24 +2072,26 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           direction
         );
 
-        const existsInFirestore = firestoreProducts.some((p) => p.id === productId);
-        if (existsInFirestore) {
-          setFirestoreProducts((prev) =>
-            prev.map((p) => (p.id === productId ? updatedProduct : p))
-          );
-          try {
-            await updateDoc(doc(db, 'products', productId), {
+        setSupabaseProducts((prev) =>
+          prev.map((p) => (p.id === productId ? updatedProduct : p))
+        );
+        try {
+          const { error } = await writeClient
+            .from('products')
+            .update({
               stock: updatedProduct.stock,
-              colorVariants: updatedProduct.colorVariants ?? [],
-              updatedAt: serverTimestamp(),
-            });
-          } catch (error) {
+              updated_at: new Date().toISOString(),
+            })
+            .eq('id', productId);
+          if (error) {
             console.error(`Failed to sync ${direction} stock for product ${productId}:`, error);
           }
+        } catch (error) {
+          console.error(`Failed to sync ${direction} stock for product ${productId}:`, error);
         }
       }
     },
-    [products, firestoreProducts]
+    [products]
   );
 
   // Orders & Reviews
@@ -2551,7 +2544,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [isAdmin, user, reviews, showToast]
   );
 
-  // Admin Operations
+  // Admin Operations (Products -> Supabase)
   const saveProduct = useCallback(
     async (product: Omit<Product, 'createdAt' | 'updatedAt'>, isNew: boolean) => {
       if (!isAdmin) {
@@ -2559,7 +2552,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         throw new Error('Unauthorized: Only admin can add or edit products.');
       }
       const id = sanitizeId(product.id || `prod_${Date.now()}`);
-      const docRef = doc(db, 'products', id);
       const normalizedVariants = normalizeColorVariants(product.colorVariants);
       const computedColors =
         normalizedVariants.length > 0
@@ -2570,6 +2562,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           ? normalizedVariants.reduce((sum, v) => sum + v.stock, 0)
           : Math.max(0, Number(product.stock) || 0);
 
+      const cleanImages = product.images
+        .filter((img): img is string => typeof img === 'string' && img.trim().length > 0)
+        .slice(0, 8);
+
       const baseFields = {
         name: product.name.trim().slice(0, 120),
         category: product.category,
@@ -2579,7 +2575,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         sizes: product.sizes.slice(0, 12),
         colors: computedColors.slice(0, 30),
         colorVariants: normalizedVariants.slice(0, 30),
-        images: product.images.slice(0, 8),
+        images: cleanImages,
         videoUrl: (product.videoUrl || '').trim().slice(0, 500),
         description: product.description.trim().slice(0, 2500),
         isFlashSale: Boolean(product.isFlashSale),
@@ -2590,53 +2586,66 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         ratingAvg: Math.min(5, Math.max(0, Number(product.ratingAvg ?? 5))),
         reviewCount: Math.max(0, Number(product.reviewCount ?? 0)),
       };
+
       const totalImageBytes =
         baseFields.images.reduce((sum, img) => sum + img.length, 0) +
         baseFields.colorVariants.reduce(
           (sum, v) => sum + (v.image?.length || 0) + (v.swatchImage?.length || 0),
           0
         );
-      if (totalImageBytes > 880000) {
+      if (totalImageBytes > 3000000) {
         showToast('Combined photo size is too large — please remove a photo or use smaller images.', 'error');
-        throw new Error('Product payload exceeds Firestore document size limit.');
+        throw new Error('Product payload is too large.');
       }
-      const existsInFirestore = firestoreProducts.some((p) => p.id === id);
-      const shouldCreate = isNew || !existsInFirestore;
+
+      const nowIso = new Date().toISOString();
+      const existsInSupabase = supabaseProducts.some((p) => p.id === id);
+      const supabasePayload = {
+        id,
+        name: baseFields.name,
+        price: baseFields.price,
+        description: baseFields.description,
+        image_url: baseFields.images[0] || '',
+        images: baseFields.images,
+        video_url: baseFields.videoUrl,
+        category: baseFields.category,
+        stock: baseFields.stock,
+        is_active: baseFields.isVisible,
+        updated_at: nowIso,
+      };
+
       try {
-        if (shouldCreate) {
-          await setDoc(docRef, {
-            ...baseFields,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        } else {
-          await updateDoc(docRef, {
-            ...baseFields,
-            updatedAt: serverTimestamp(),
-          });
+        const writeClient = getSupabaseWriteClient();
+        const { error } = await writeClient
+          .from('products')
+          .upsert(supabasePayload, { onConflict: 'id' });
+
+        if (error) {
+          throw new Error(error.message || 'Could not save product to Supabase.');
         }
+
         const savedLocal: Product = {
           id,
           ...baseFields,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
+          createdAt: nowIso,
+          updatedAt: nowIso,
         };
-        setFirestoreProducts((prev) =>
-          existsInFirestore
-            ? prev.map((p) => (p.id === id ? { ...p, ...baseFields, updatedAt: savedLocal.updatedAt } : p))
+        setSupabaseProducts((prev) =>
+          existsInSupabase
+            ? prev.map((p) => (p.id === id ? { ...p, ...baseFields, updatedAt: nowIso } : p))
             : [savedLocal, ...prev]
         );
-        showToast(isNew ? 'Product Added to Firestore!' : 'Product updated across all devices', 'success');
+        showToast(isNew ? 'Product Added to Store!' : 'Product updated in Supabase', 'success');
       } catch (error) {
-        if (isFirestoreTransientOrQuotaError(error)) {
-          showToast('Database daily quota reached or offline — please try saving again later.', 'error');
-          throw new Error('Database daily quota reached or offline.');
-        }
-        showToast('Could not save product. Please check your connection and try again.', 'error');
-        handleFirestoreError(error, shouldCreate ? OperationType.CREATE : OperationType.UPDATE, `products/${id}`);
+        const msg =
+          error instanceof Error
+            ? error.message
+            : 'Could not save product to Supabase. Please check your connection.';
+        showToast(msg, 'error');
+        throw error instanceof Error ? error : new Error(msg);
       }
     },
-    [isAdmin, firestoreProducts, showToast]
+    [isAdmin, supabaseProducts, showToast]
   );
 
   const quickUpdateProductStock = useCallback(
@@ -2656,13 +2665,20 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           : product.colors.slice(0, 30);
 
       try {
-        await updateDoc(doc(db, 'products', product.id), {
-          stock: computedStock,
-          colors: computedColors,
-          colorVariants: normalizedVariants,
-          updatedAt: serverTimestamp(),
-        });
-        setFirestoreProducts((prev) =>
+        const writeClient = getSupabaseWriteClient();
+        const { error } = await writeClient
+          .from('products')
+          .update({
+            stock: computedStock,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', product.id);
+
+        if (error) {
+          throw new Error(error.message || 'Could not update stock in Supabase.');
+        }
+
+        setSupabaseProducts((prev) =>
           prev.map((p) =>
             p.id === product.id
               ? {
@@ -2676,11 +2692,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         );
         showToast(`Stock updated for ${product.name}`, 'success');
       } catch (error) {
-        if (isFirestoreTransientOrQuotaError(error)) {
-          showToast('Database is offline or quota exceeded — stock update did not sync.', 'error');
-          return;
-        }
-        handleFirestoreError(error, OperationType.UPDATE, `products/${product.id}`);
+        showToast(
+          error instanceof Error ? error.message : 'Stock update did not sync to Supabase.',
+          'error'
+        );
       }
     },
     [isAdmin, showToast]
@@ -2693,17 +2708,25 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return;
       }
       try {
-        await deleteDoc(doc(db, 'products', productId));
-        setFirestoreProducts((prev) => prev.filter((p) => p.id !== productId));
+        const writeClient = getSupabaseWriteClient();
+        const { error } = await writeClient
+          .from('products')
+          .delete()
+          .eq('id', productId);
+
+        if (error) {
+          throw new Error(error.message || 'Could not delete product from Supabase.');
+        }
+
+        setSupabaseProducts((prev) => prev.filter((p) => p.id !== productId));
         setRawCart((prev) => prev.filter((c) => c.productId !== productId));
         setWishlistIds((prev) => prev.filter((id) => id !== productId));
-        showToast('Product deleted', 'info');
+        showToast('Product deleted from Supabase', 'info');
       } catch (error) {
-        if (isFirestoreTransientOrQuotaError(error)) {
-          showToast('Cannot delete while database is offline or quota exceeded.', 'error');
-          return;
-        }
-        handleFirestoreError(error, OperationType.DELETE, `products/${productId}`);
+        showToast(
+          error instanceof Error ? error.message : 'Could not delete product from Supabase.',
+          'error'
+        );
       }
     },
     [isAdmin, showToast]
@@ -2716,22 +2739,31 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return;
       }
       try {
-        await updateDoc(doc(db, 'products', product.id), {
-          isVisible: !product.isVisible,
-          updatedAt: serverTimestamp(),
-        });
-        setFirestoreProducts((prev) =>
+        const nextActive = !product.isVisible;
+        const writeClient = getSupabaseWriteClient();
+        const { error } = await writeClient
+          .from('products')
+          .update({
+            is_active: nextActive,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', product.id);
+
+        if (error) {
+          throw new Error(error.message || 'Could not update product visibility.');
+        }
+
+        setSupabaseProducts((prev) =>
           prev.map((p) =>
-            p.id === product.id ? { ...p, isVisible: !product.isVisible } : p
+            p.id === product.id ? { ...p, isVisible: nextActive } : p
           )
         );
         showToast(product.isVisible ? 'Product hidden from storefront' : 'Product published', 'info');
       } catch (error) {
-        if (isFirestoreTransientOrQuotaError(error)) {
-          showToast('Database is offline or quota exceeded — try again later.', 'error');
-          return;
-        }
-        handleFirestoreError(error, OperationType.UPDATE, `products/${product.id}`);
+        showToast(
+          error instanceof Error ? error.message : 'Could not update visibility in Supabase.',
+          'error'
+        );
       }
     },
     [isAdmin, showToast]
