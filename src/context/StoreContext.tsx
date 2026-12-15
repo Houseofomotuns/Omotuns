@@ -1916,15 +1916,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         created_at: nowIso,
       };
 
-      const writeClient = getSupabaseWriteClient();
-      let { data: insertedOrderRow, error: insertError } = await writeClient
+      let { data: insertedOrderRow, error: insertError } = await supabase
         .from('orders')
         .insert(extendedRow)
         .select('id')
         .maybeSingle();
 
       if (insertError && isColumnMissingError(insertError)) {
-        const retryRes = await writeClient
+        const retryRes = await supabase
           .from('orders')
           .insert(coreOrderRow)
           .select('id')
@@ -1933,38 +1932,49 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         insertError = retryRes.error;
       }
 
-      if (insertError && !isTableMissingError(insertError)) {
-        console.warn('Supabase order insert warning:', insertError.message);
+      // If SELECT policy blocks RETURNING for guests on INSERT, retry plain INSERT without .select()
+      if (
+        insertError &&
+        (String((insertError as { code?: string }).code || '') === '42501' ||
+          /row-level security/i.test(String(insertError.message || '')))
+      ) {
+        const plainRes = await supabase.from('orders').insert(coreOrderRow);
+        insertError = plainRes.error;
+        insertedOrderRow = plainRes.error ? null : { id: savedOrder.id };
+      }
+
+      if (insertError) {
+        console.log('Supabase order insert error:', insertError);
       }
 
       const insertedOrderId = String(insertedOrderRow?.id || savedOrder.id);
-      const finalSavedOrder: Order =
+      const newOrder: Order =
         insertedOrderId !== savedOrder.id
           ? { ...savedOrder, id: insertedOrderId }
           : savedOrder;
 
-      setLastOrder(finalSavedOrder);
+      setLastOrder(newOrder);
       setSupabaseOrders((prev) => [
-        finalSavedOrder,
-        ...prev.filter((o) => o.id !== finalSavedOrder.id),
+        newOrder,
+        ...prev.filter((o) => o.id !== newOrder.id),
       ]);
-      persistLocalOrderBackup(finalSavedOrder);
+      persistLocalOrderBackup(newOrder);
 
-      await applyOrderStockChange(finalSavedOrder.items, 'deduct');
+      await applyOrderStockChange(newOrder.items, 'deduct');
       await clearCart();
 
       // 1. Insert in-app notification row into Supabase `notifications` table (never blocks order)
-      const formattedTotal = Number(finalSavedOrder.total || 0).toLocaleString('en-NG');
+      const formattedTotal = Number(newOrder.total || 0).toLocaleString('en-NG');
       const notifId =
         typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
           ? crypto.randomUUID()
           : `notif_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
       const notificationRow = {
         id: notifId,
-        title: `New Order #${finalSavedOrder.orderNumber}`,
-        message: `New Order from ${finalSavedOrder.customerName} - ₦${formattedTotal}`,
+        title: `New Order #${newOrder.orderNumber}`,
+        message: `New Order from ${newOrder.customerName} - ₦${formattedTotal}`,
         type: 'new_order',
-        order_id: insertedOrderId,
+        order_id: newOrder.id,
         is_read: false,
       };
       void (async () => {
@@ -1973,21 +1983,35 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             .from('notifications')
             .insert(notificationRow);
           if (notifError) {
-            console.warn('Notification insert warning:', notifError.message);
+            console.log('Notification insert error:', notifError);
           } else if (isAdmin) {
             void fetchAdminNotifications();
           }
-        } catch {
-          // Do not block order placement
+        } catch (notifErr) {
+          console.log('Notification insert error:', notifErr);
         }
       })();
 
-      // 2. After order saves, invoke Supabase Edge Function "send-order-email" with ONLY order_id
+      // 2. After order is successfully inserted into Supabase orders table,
+      // call send-order-email with ONLY order_id (works for both logged-in and guest checkout)
       if (!insertError) {
-        void dispatchOrderConfirmationEmail(finalSavedOrder);
+        try {
+          const invokePromise = supabase.functions.invoke('send-order-email', {
+            body: { order_id: newOrder.id },
+          });
+          const timeoutPromise = new Promise<{ error: null }>((resolve) =>
+            setTimeout(() => resolve({ error: null }), 5000)
+          );
+          const result = await Promise.race([invokePromise, timeoutPromise]);
+          if (result && 'error' in result && result.error) {
+            console.log('send-order-email error:', result.error);
+          }
+        } catch (emailErr) {
+          console.log('send-order-email error:', emailErr);
+        }
       }
 
-      return finalSavedOrder;
+      return newOrder;
     },
     [
       user,

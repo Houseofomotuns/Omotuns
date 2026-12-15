@@ -99,7 +99,7 @@ export async function sendOrderNotificationEmails(
       body: { order_id: orderId },
     });
     if (error) {
-      console.warn('send-order-email invoke warning:', error.message);
+      console.log('send-order-email error:', error);
       return { customerSent: false, adminSent: false };
     }
     const resData = (data || {}) as {
@@ -112,8 +112,8 @@ export async function sendOrderNotificationEmails(
       customerSent: Boolean(resData.customerSent ?? okFlag),
       adminSent: Boolean(resData.adminSent ?? okFlag),
     };
-  } catch {
-    // Never block order placement if email delivery fails
+  } catch (err) {
+    console.log('send-order-email error:', err);
   }
   return { customerSent: false, adminSent: false };
 }
@@ -138,30 +138,7 @@ export async function dispatchOrderConfirmationEmail(
   }
 
   const emailResult = await sendOrderNotificationEmails(order.id);
-  let delivered = emailResult.customerSent || emailResult.adminSent;
-
-  // Optional webhook endpoint if configured via environment variable
-  const webhookUrl = import.meta.env.VITE_ORDER_EMAIL_WEBHOOK as string | undefined;
-  if (!delivered && webhookUrl && webhookUrl.startsWith('http')) {
-    try {
-      const res = await fetch(webhookUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          to: order.customerEmail,
-          subject: emailContent.subject,
-          text: emailContent.body,
-          orderId: order.orderNumber,
-          trackingUrl: emailContent.trackingUrl,
-          items: order.items,
-          total: order.total,
-        }),
-      });
-      delivered = res.ok;
-    } catch {
-      delivered = false;
-    }
-  }
+  const delivered = emailResult.customerSent || emailResult.adminSent;
 
   return {
     delivered,
