@@ -1,6 +1,6 @@
 import { STORE_ADDRESS } from '../data/seedData';
-import { SUPABASE_ANON_KEY, SUPABASE_URL } from '../lib/supabase';
-import { ADMIN_EMAIL, Order } from '../types';
+import { supabase } from '../lib/supabase';
+import { Order } from '../types';
 import { formatNaira } from './format';
 
 const SENT_RECEIPTS_KEY = 'hoo_sent_email_receipts_v1';
@@ -83,53 +83,35 @@ export function buildOrderConfirmationEmail(order: Order): {
 }
 
 export async function sendOrderNotificationEmails(
-  order: Order,
-  adminEmail: string = ADMIN_EMAIL
+  orderOrId: Pick<Order, 'id'> | string
 ): Promise<{ customerSent: boolean; adminSent: boolean }> {
+  const orderId =
+    typeof orderOrId === 'string'
+      ? orderOrId.trim()
+      : String(orderOrId?.id || '').trim();
+  if (!orderId) {
+    return { customerSent: false, adminSent: false };
+  }
+
   try {
-    const isPickup = order.deliveryMethod === 'Pick up in store' || order.deliveryMethod === 'Pickup';
-    const fullAddress = `${order.address}${
-      !isPickup && order.city ? `, ${order.city}, ${order.state}` : ''
-    }`;
-    const itemsSummary = order.items
-      .map((item) => `${item.quantity}x ${item.name} (${item.color}/${item.size})`)
-      .join(', ');
-
-    const payload = {
-      orderId: order.id,
-      orderNumber: order.orderNumber,
-      customerName: order.customerName,
-      customerEmail: order.customerEmail,
-      customerPhone: order.customerPhone,
-      total: order.total,
-      itemsSummary,
-      address: fullAddress,
-      adminEmail: (adminEmail || ADMIN_EMAIL).trim() || ADMIN_EMAIL,
-    };
-
-    // Send via Supabase Edge Function "send-order-email" (Resend API key stored in Supabase Secrets)
-    if (SUPABASE_URL && SUPABASE_ANON_KEY) {
-      const edgeRes = await fetch(`${SUPABASE_URL}/functions/v1/send-order-email`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          apikey: SUPABASE_ANON_KEY,
-          Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-        },
-        body: JSON.stringify(payload),
-      });
-      if (edgeRes.ok) {
-        const data = (await edgeRes.json().catch(() => ({}))) as {
-          ok?: boolean;
-          customerSent?: boolean;
-          adminSent?: boolean;
-        };
-        return {
-          customerSent: Boolean(data.customerSent),
-          adminSent: Boolean(data.adminSent),
-        };
-      }
+    // Call Edge Function "send-order-email" with ONLY order_id
+    const { data, error } = await supabase.functions.invoke('send-order-email', {
+      body: { order_id: orderId },
+    });
+    if (error) {
+      console.warn('send-order-email invoke warning:', error.message);
+      return { customerSent: false, adminSent: false };
     }
+    const resData = (data || {}) as {
+      ok?: boolean;
+      customerSent?: boolean;
+      adminSent?: boolean;
+    };
+    const okFlag = Boolean(resData.ok ?? true);
+    return {
+      customerSent: Boolean(resData.customerSent ?? okFlag),
+      adminSent: Boolean(resData.adminSent ?? okFlag),
+    };
   } catch {
     // Never block order placement if email delivery fails
   }
@@ -137,8 +119,7 @@ export async function sendOrderNotificationEmails(
 }
 
 export async function dispatchOrderConfirmationEmail(
-  order: Order,
-  adminEmail?: string
+  order: Order
 ): Promise<{
   delivered: boolean;
   trackingUrl: string;
@@ -156,7 +137,7 @@ export async function dispatchOrderConfirmationEmail(
     // ignore storage errors
   }
 
-  const emailResult = await sendOrderNotificationEmails(order, adminEmail);
+  const emailResult = await sendOrderNotificationEmails(order.id);
   let delivered = emailResult.customerSent || emailResult.adminSent;
 
   // Optional webhook endpoint if configured via environment variable

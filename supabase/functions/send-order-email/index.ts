@@ -7,7 +7,7 @@ declare const Deno: {
 };
 
 const DEFAULT_ADMIN_EMAIL = 'houseofomotuns@gmail.com';
-const DEFAULT_FROM_EMAIL = 'House of Omotuns <orders@houseofomotuns.com>';
+const DEFAULT_FROM_EMAIL = 'House of Omotuns <onboarding@resend.dev>';
 const FALLBACK_FROM_EMAIL = 'House of Omotuns <onboarding@resend.dev>';
 
 const corsHeaders: Record<string, string> = {
@@ -17,6 +17,7 @@ const corsHeaders: Record<string, string> = {
 };
 
 interface OrderEmailRequest {
+  order_id?: string;
   orderId?: string;
   orderNumber?: string;
   customerName?: string;
@@ -26,6 +27,24 @@ interface OrderEmailRequest {
   itemsSummary?: string;
   address?: string;
   adminEmail?: string;
+}
+
+interface DbOrderRow {
+  id: string;
+  order_number?: string | null;
+  customer_name?: string | null;
+  customer_email?: string | null;
+  customer_phone?: string | null;
+  phone?: string | null;
+  customer_address?: string | null;
+  address?: string | null;
+  items?: Array<{
+    name?: string;
+    quantity?: number;
+    color?: string;
+    size?: string;
+  }> | null;
+  total?: number | string | null;
 }
 
 function escapeHtml(value: string): string {
@@ -39,6 +58,29 @@ function escapeHtml(value: string): string {
 
 function isValidEmail(value: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
+}
+
+async function fetchOrderById(orderId: string): Promise<DbOrderRow | null> {
+  const supabaseUrl = (Deno.env.get('SUPABASE_URL') || '').trim().replace(/\/+$/, '');
+  const serviceKey = (
+    Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ||
+    Deno.env.get('SUPABASE_ANON_KEY') ||
+    ''
+  ).trim();
+  if (!supabaseUrl || !serviceKey || !orderId) return null;
+
+  const res = await fetch(
+    `${supabaseUrl}/rest/v1/orders?id=eq.${encodeURIComponent(orderId)}&select=*&limit=1`,
+    {
+      headers: {
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
+      },
+    }
+  );
+  if (!res.ok) return null;
+  const rows = (await res.json().catch(() => [])) as DbOrderRow[];
+  return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
 }
 
 async function sendViaResend(
@@ -120,16 +162,41 @@ Deno.serve(async (req: Request): Promise<Response> => {
       );
     }
 
-    const orderNumber = String(body.orderNumber || body.orderId || 'HOO-ORDER')
+    const requestedOrderId = String(body.order_id || body.orderId || '').trim();
+    const dbOrder = requestedOrderId ? await fetchOrderById(requestedOrderId) : null;
+
+    const dbItemsSummary = Array.isArray(dbOrder?.items)
+      ? dbOrder!.items
+          .map((it) => `${it.quantity || 1}x ${it.name || 'Item'} (${it.color || 'Default'}/${it.size || 'One Size'})`)
+          .join(', ')
+      : '';
+
+    const orderNumber = String(
+      dbOrder?.order_number || body.orderNumber || requestedOrderId || 'HOO-ORDER'
+    )
       .trim()
       .slice(0, 60);
-    const customerName = String(body.customerName || 'Customer').trim().slice(0, 120);
-    const customerEmail = String(body.customerEmail || '').trim().slice(0, 140);
-    const customerPhone = String(body.customerPhone || 'N/A').trim().slice(0, 40);
-    const numericTotal = Math.max(0, Number(body.total) || 0);
+    const customerName = String(dbOrder?.customer_name || body.customerName || 'Customer')
+      .trim()
+      .slice(0, 120);
+    const customerEmail = String(dbOrder?.customer_email || body.customerEmail || '')
+      .trim()
+      .slice(0, 140);
+    const customerPhone = String(
+      dbOrder?.customer_phone || dbOrder?.phone || body.customerPhone || 'N/A'
+    )
+      .trim()
+      .slice(0, 40);
+    const numericTotal = Math.max(0, Number(dbOrder?.total ?? body.total) || 0);
     const formattedTotal = numericTotal.toLocaleString('en-NG');
-    const itemsSummary = String(body.itemsSummary || 'Order items').trim().slice(0, 1500);
-    const fullAddress = String(body.address || 'Not provided').trim().slice(0, 400);
+    const itemsSummary = String(dbItemsSummary || body.itemsSummary || 'Order items')
+      .trim()
+      .slice(0, 1500);
+    const fullAddress = String(
+      dbOrder?.customer_address || dbOrder?.address || body.address || 'Not provided'
+    )
+      .trim()
+      .slice(0, 400);
 
     const requestedAdmin = String(body.adminEmail || '').trim().slice(0, 140);
     const targetAdminEmail = isValidEmail(requestedAdmin) ? requestedAdmin : envAdminEmail;

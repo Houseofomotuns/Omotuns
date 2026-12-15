@@ -29,9 +29,21 @@ export const SUPABASE_URL = (
   .trim()
   .replace(/\/+$/, '');
 
-export const SUPABASE_ANON_KEY = (
-  env.VITE_SUPABASE_ANON_KEY || 'sb_publishable_5M4WIK_VOiTebsM6PN4NNg_lPPSdB1O'
+const rawAnonKey = (
+  env.VITE_SUPABASE_LEGACY_ANON_KEY ||
+  env.VITE_SUPABASE_ANON_KEY ||
+  ''
 ).trim();
+
+// Edge Functions require the legacy JWT-based anon key (eyJ...), never sb_publishable_*
+export const SUPABASE_ANON_KEY = rawAnonKey.startsWith('sb_publishable_') ? '' : rawAnonKey;
+export const HAS_LEGACY_JWT_ANON_KEY = SUPABASE_ANON_KEY.split('.').length === 3;
+
+if (rawAnonKey.startsWith('sb_publishable_') && typeof console !== 'undefined') {
+  console.warn(
+    'Supabase key starting with sb_publishable_ is ignored; set VITE_SUPABASE_ANON_KEY to your legacy JWT-based anon key.'
+  );
+}
 
 const SUPABASE_CUSTOM_KEY_STORAGE = 'hoo_migrate_supabase_key';
 
@@ -40,7 +52,8 @@ export function createSupabaseClientWithConfig(
   key: string = SUPABASE_ANON_KEY,
   persistSession = true
 ): SupabaseClient {
-  return createClient(url.trim().replace(/\/+$/, ''), key.trim(), {
+  const effectiveKey = key.trim() || 'missing-legacy-jwt-anon-key';
+  return createClient(url.trim().replace(/\/+$/, ''), effectiveKey, {
     auth: {
       persistSession,
       autoRefreshToken: persistSession,
@@ -58,7 +71,11 @@ export const supabase: SupabaseClient = createSupabaseClientWithConfig(
 export function getSupabaseWriteClient(): SupabaseClient {
   try {
     const customKey = localStorage.getItem(SUPABASE_CUSTOM_KEY_STORAGE)?.trim();
-    if (customKey && customKey !== SUPABASE_ANON_KEY) {
+    if (
+      customKey &&
+      !customKey.startsWith('sb_publishable_') &&
+      customKey !== SUPABASE_ANON_KEY
+    ) {
       return createSupabaseClientWithConfig(SUPABASE_URL, customKey, false);
     }
   } catch {
@@ -187,6 +204,7 @@ export interface SupabaseOrderRow {
   customer_email?: string | null;
   customer_phone?: string | null;
   phone?: string | null;
+  customer_address?: string | null;
   address?: string | null;
   city?: string | null;
   state?: string | null;
@@ -240,7 +258,7 @@ export function mapSupabaseRowToOrder(row: SupabaseOrderRow, cached?: Order): Or
     customerName: String(row.customer_name || cached?.customerName || 'Customer'),
     customerEmail: String(row.customer_email || cached?.customerEmail || ''),
     customerPhone: String(row.customer_phone || row.phone || cached?.customerPhone || ''),
-    address: String(row.address || cached?.address || ''),
+    address: String(row.customer_address || row.address || cached?.address || ''),
     city: String(row.city || cached?.city || ''),
     state: String(row.state || cached?.state || 'Lagos'),
     deliveryMethod: ((row.delivery_method || cached?.deliveryMethod || 'Door Delivery') as DeliveryMethod),

@@ -1766,7 +1766,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const deliveryFee = calculateDeliveryFee(subtotal, payload.state, payload.deliveryMethod);
       const waybillFee = calculateWaybillFee(payload.deliveryMethod);
       const total = subtotal + deliveryFee + waybillFee;
-      const orderId = sanitizeId(`ord_${Date.now()}_${Math.floor(Math.random() * 9000 + 1000)}`);
+      const orderId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : sanitizeId(`ord_${Date.now()}_${Math.floor(Math.random() * 9000 + 1000)}`);
       const orderNumber = `HOO-${new Date().getFullYear()}-${String(Math.floor(1000 + Math.random() * 9000))}`;
       const nowIso = new Date().toISOString();
       const ownerId = user && user.emailVerified ? user.uid : 'guest';
@@ -1781,6 +1784,19 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         quantity: item.quantity,
       }));
 
+      const streetAddress = (
+        isPickup
+          ? normalizeStorePickupAddress(settings.pickupAddress)
+          : payload.address.trim()
+      ).slice(0, 300);
+      const cityValue = (isPickup ? 'Ojokoro' : payload.city.trim()).slice(0, 80);
+      const stateValue = (isPickup ? 'Lagos' : payload.state).slice(0, 80);
+      const fullCustomerAddress = (
+        isPickup
+          ? `Pickup: ${streetAddress}`
+          : [streetAddress, cityValue, stateValue].filter(Boolean).join(', ')
+      ).slice(0, 400);
+
       const savedOrder: Order = {
         id: orderId,
         orderNumber: orderNumber.slice(0, 40),
@@ -1788,12 +1804,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         customerName: payload.customerName.trim().slice(0, 100),
         customerEmail: payload.customerEmail.trim().slice(0, 120),
         customerPhone: payload.customerPhone.trim().slice(0, 30),
-        address: (isPickup
-          ? normalizeStorePickupAddress(settings.pickupAddress)
-          : payload.address.trim()
-        ).slice(0, 300),
-        city: (isPickup ? 'Ojokoro' : payload.city.trim()).slice(0, 80),
-        state: (isPickup ? 'Lagos' : payload.state).slice(0, 80),
+        address: streetAddress,
+        city: cityValue,
+        state: stateValue,
         deliveryMethod: payload.deliveryMethod,
         paymentMethod: 'Bank Transfer',
         paymentStatus: 'Awaiting Verification',
@@ -1825,6 +1838,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         customer_email: savedOrder.customerEmail,
         customer_phone: savedOrder.customerPhone,
         phone: savedOrder.customerPhone,
+        customer_address: fullCustomerAddress,
         address: savedOrder.address,
         city: savedOrder.city,
         state: savedOrder.state,
@@ -1847,10 +1861,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         updated_at: nowIso,
       };
 
-      const minimalRow = {
+      const coreOrderRow = {
         id: savedOrder.id,
         customer_name: `${savedOrder.customerName} (${savedOrder.orderNumber})`.slice(0, 120),
+        customer_email: savedOrder.customerEmail,
         phone: savedOrder.customerPhone,
+        customer_address: fullCustomerAddress,
         items: savedOrder.items,
         total: savedOrder.total,
         status: savedOrder.status,
@@ -1858,9 +1874,19 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       };
 
       const writeClient = getSupabaseWriteClient();
-      let { error: insertError } = await writeClient.from('orders').insert(extendedRow);
+      let { data: insertedOrderRow, error: insertError } = await writeClient
+        .from('orders')
+        .insert(extendedRow)
+        .select('id')
+        .maybeSingle();
+
       if (insertError && isColumnMissingError(insertError)) {
-        const retryRes = await writeClient.from('orders').insert(minimalRow);
+        const retryRes = await writeClient
+          .from('orders')
+          .insert(coreOrderRow)
+          .select('id')
+          .maybeSingle();
+        insertedOrderRow = retryRes.data;
         insertError = retryRes.error;
       }
 
@@ -1868,25 +1894,34 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         console.warn('Supabase order insert warning:', insertError.message);
       }
 
-      setLastOrder(savedOrder);
-      setSupabaseOrders((prev) => [savedOrder, ...prev.filter((o) => o.id !== savedOrder.id)]);
-      persistLocalOrderBackup(savedOrder);
+      const insertedOrderId = String(insertedOrderRow?.id || savedOrder.id);
+      const finalSavedOrder: Order =
+        insertedOrderId !== savedOrder.id
+          ? { ...savedOrder, id: insertedOrderId }
+          : savedOrder;
 
-      await applyOrderStockChange(savedOrder.items, 'deduct');
+      setLastOrder(finalSavedOrder);
+      setSupabaseOrders((prev) => [
+        finalSavedOrder,
+        ...prev.filter((o) => o.id !== finalSavedOrder.id),
+      ]);
+      persistLocalOrderBackup(finalSavedOrder);
+
+      await applyOrderStockChange(finalSavedOrder.items, 'deduct');
       await clearCart();
 
       // 1. Insert in-app notification row into Supabase `notifications` table (never blocks order)
-      const formattedTotal = Number(savedOrder.total || 0).toLocaleString('en-NG');
+      const formattedTotal = Number(finalSavedOrder.total || 0).toLocaleString('en-NG');
       const notifId =
         typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
           ? crypto.randomUUID()
           : `notif_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
       const notificationRow = {
         id: notifId,
-        title: `New Order #${savedOrder.orderNumber}`,
-        message: `New Order from ${savedOrder.customerName} - ₦${formattedTotal}`,
+        title: `New Order #${finalSavedOrder.orderNumber}`,
+        message: `New Order from ${finalSavedOrder.customerName} - ₦${formattedTotal}`,
         type: 'new_order',
-        order_id: savedOrder.id,
+        order_id: insertedOrderId,
         is_read: false,
       };
       void (async () => {
@@ -1904,12 +1939,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       })();
 
-      // 2. Send immediate emails via Supabase Edge Function "send-order-email" ONLY (never blocks order)
-      const targetAdminEmail =
-        (settings.adminEmail || settings.contactEmail || ADMIN_EMAIL).trim() || ADMIN_EMAIL;
-      void dispatchOrderConfirmationEmail(savedOrder, targetAdminEmail);
+      // 2. After order saves, invoke Supabase Edge Function "send-order-email" with ONLY order_id
+      if (!insertError) {
+        void dispatchOrderConfirmationEmail(finalSavedOrder);
+      }
 
-      return savedOrder;
+      return finalSavedOrder;
     },
     [
       user,
@@ -1920,8 +1955,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       calculateDeliveryFee,
       calculateWaybillFee,
       settings.pickupAddress,
-      settings.adminEmail,
-      settings.contactEmail,
       persistLocalOrderBackup,
       applyOrderStockChange,
       clearCart,
@@ -1931,9 +1964,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const sendOrderConfirmationEmail = useCallback(
     async (order: Order, options?: { copyAndOpenMail?: boolean }) => {
-      const targetAdminEmail =
-        (settings.adminEmail || settings.contactEmail || ADMIN_EMAIL).trim() || ADMIN_EMAIL;
-      const res = await dispatchOrderConfirmationEmail(order, targetAdminEmail);
+      const res = await dispatchOrderConfirmationEmail(order);
       if (options?.copyAndOpenMail) {
         try {
           if (navigator.clipboard?.writeText) {
@@ -1948,7 +1979,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         showToast(`Order confirmation ready for ${order.customerEmail}`, 'info');
       }
     },
-    [settings.adminEmail, settings.contactEmail, showToast]
+    [showToast]
   );
 
   const lookupOrderForTracking = useCallback(
@@ -3048,38 +3079,28 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (!isAdmin) return;
       const nextStatus: OrderStatus = order.status === 'Ordered' ? 'Processing' : order.status;
       await updateOrderStatus(order.id, nextStatus, 'Paid - Bank Transfer', '');
-      const targetAdminEmail =
-        (settings.adminEmail || settings.contactEmail || ADMIN_EMAIL).trim() || ADMIN_EMAIL;
-      void dispatchOrderConfirmationEmail(
-        {
-          ...order,
-          paymentStatus: 'Paid - Bank Transfer',
-          status: nextStatus,
-          paidAt: order.paidAt || new Date().toISOString(),
-        },
-        targetAdminEmail
-      );
+      void dispatchOrderConfirmationEmail({
+        ...order,
+        paymentStatus: 'Paid - Bank Transfer',
+        status: nextStatus,
+        paidAt: order.paidAt || new Date().toISOString(),
+      });
     },
-    [isAdmin, updateOrderStatus, settings.adminEmail, settings.contactEmail]
+    [isAdmin, updateOrderStatus]
   );
 
   const verifyAndConfirmOrder = useCallback(
     async (order: Order) => {
       if (!isAdmin) return;
       await updateOrderStatus(order.id, 'Delivered', 'Paid', '');
-      const targetAdminEmail =
-        (settings.adminEmail || settings.contactEmail || ADMIN_EMAIL).trim() || ADMIN_EMAIL;
-      void dispatchOrderConfirmationEmail(
-        {
-          ...order,
-          paymentStatus: 'Paid',
-          status: 'Delivered',
-          paidAt: order.paidAt || new Date().toISOString(),
-        },
-        targetAdminEmail
-      );
+      void dispatchOrderConfirmationEmail({
+        ...order,
+        paymentStatus: 'Paid',
+        status: 'Delivered',
+        paidAt: order.paidAt || new Date().toISOString(),
+      });
     },
-    [isAdmin, updateOrderStatus, settings.adminEmail, settings.contactEmail]
+    [isAdmin, updateOrderStatus]
   );
 
   const rejectBankTransferReceipt = useCallback(
