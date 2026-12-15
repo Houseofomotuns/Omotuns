@@ -55,7 +55,6 @@ import {
   DEFAULT_BANNER,
   DEFAULT_CATEGORIES,
   DEFAULT_SETTINGS,
-  DEMO_PRODUCT_IDS,
   STORE_ADDRESS,
   isDeletedStuckOrder,
   isLegacyStoreAddress,
@@ -865,6 +864,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // Live Products Loader & Realtime Subscription from Supabase `products` table
   const fetchProductsFromSupabase = useCallback(async () => {
     const gen = ++productsFetchGenRef.current;
+    if (!IS_SUPABASE_CONFIG_VALID) {
+      console.error('Supabase products fetch error: missing or invalid VITE_SUPABASE_ANON_KEY');
+      setSupabaseProducts([]);
+      setHasLoadedProducts(true);
+      return;
+    }
+
     const client = isAdmin ? getSupabaseWriteClient() : supabase;
 
     try {
@@ -900,12 +906,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       if (metaError) {
         console.error('Supabase products fetch error:', metaError);
+        setSupabaseProducts([]);
         return;
       }
 
       const lightRows = (
         Array.isArray(metaData) ? (metaData as unknown as SupabaseProductRow[]) : []
-      ).filter((row) => Boolean(row?.id) && !DEMO_PRODUCT_IDS.has(String(row.id)));
+      ).filter((row) => Boolean(row?.id));
 
       if (lightRows.length === 0) {
         setSupabaseProducts([]);
@@ -1009,6 +1016,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     } catch (err) {
       console.error('Supabase products fetch error:', err);
+      if (gen === productsFetchGenRef.current) {
+        setSupabaseProducts([]);
+      }
     } finally {
       if (gen === productsFetchGenRef.current) {
         setHasLoadedProducts(true);

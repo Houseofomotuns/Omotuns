@@ -25,7 +25,6 @@ import {
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { BLOG_ARTICLES } from '../data/blogData';
-import { resolveBrandAssetUrl } from '../data/brandAssets';
 import {
   BRAND_LOGO_URL,
   CATEGORIES,
@@ -99,7 +98,6 @@ function getTimestampMs(ts: unknown): number {
 export const HomeView: React.FC<{ mode: 'home' | 'shop' }> = ({ mode }) => {
   const {
     products,
-    categories,
     reviews,
     banner,
     activePromos,
@@ -110,6 +108,7 @@ export const HomeView: React.FC<{ mode: 'home' | 'shop' }> = ({ mode }) => {
     setSearchQuery,
     navigate,
     isAdmin,
+    loadingCatalog,
   } = useStore();
 
   const [collectionTab, setCollectionTab] = useState<CollectionTab>('All');
@@ -783,43 +782,17 @@ export const HomeView: React.FC<{ mode: 'home' | 'shop' }> = ({ mode }) => {
 
         {filteredProducts.length === 0 ? (
           visibleProducts.length === 0 ? (
-            <div className="mt-6 space-y-6">
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-                {categories.slice(0, 6).map((cat) => (
-                  <a
-                    key={cat.id}
-                    href="/shop"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      setSelectedCategory(cat.name);
-                      navigate('shop', { category: cat.name });
-                    }}
-                    className="group rounded-2xl bg-white border border-[#D4AF37]/30 overflow-hidden hover:border-[#EC4899] transition-all flex flex-col"
-                  >
-                    <div className="aspect-[16/9] bg-[#FFF1F2] overflow-hidden">
-                      <img
-                        src={resolveBrandAssetUrl(cat.image)}
-                        alt={cat.name}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                      />
-                    </div>
-                    <div className="p-4 flex-1 flex flex-col justify-between">
-                      <div>
-                        <h3 className="font-display text-lg font-semibold text-[#0A0A0A] group-hover:text-[#EC4899]">
-                          {cat.name}
-                        </h3>
-                        <p className="text-xs text-zinc-600 mt-1 leading-relaxed">{cat.description}</p>
-                      </div>
-                      <span className="mt-3 text-xs font-bold text-[#9A7210] inline-flex items-center gap-1">
-                        Explore Collection <ArrowRight className="w-3.5 h-3.5" />
-                      </span>
-                    </div>
-                  </a>
-                ))}
-              </div>
-              {isAdmin && (
-                <div className="text-center">
+            <div className="py-16 text-center bg-[#FFF1F2]/60 rounded-3xl border border-[#D4AF37]/30 mt-6 px-4 space-y-4">
+              <h3 className="font-display text-xl font-semibold text-[#0A0A0A]">
+                {loadingCatalog ? 'Loading products...' : 'No products'}
+              </h3>
+              {!loadingCatalog && (
+                <p className="text-sm text-zinc-500 max-w-md mx-auto">
+                  No products are currently available in the store catalog.
+                </p>
+              )}
+              {isAdmin && !loadingCatalog && (
+                <div>
                   <button
                     type="button"
                     onClick={() => navigate('admin')}

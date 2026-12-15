@@ -1,4 +1,4 @@
-import { Banner, Category, Order, Product, StoreSettings } from '../types';
+import { Banner, Category, Order, StoreSettings } from '../types';
 import { BRAND_ASSETS } from './brandAssets';
 
 export const DEFAULT_BANNER: Banner = {
@@ -110,26 +110,6 @@ export const DEFAULT_CATEGORIES: Category[] = [
     isVisible: true,
   },
 ];
-
-export const DEMO_PRODUCT_IDS: ReadonlySet<string> = new Set([
-  'prod_digital_air_fryer',
-  'prod_beauty_elixir_set',
-  'prod_rechargeable_fan_trio',
-  'prod_kiddies_tablet_school_set',
-  'prod_rose_blazer_set',
-  'prod_silk_wrap_dress',
-  'prod_cateye_sunglasses',
-  'prod_gold_optical_frames',
-  'prod_quilted_chain_bag',
-  'prod_structured_ivory_tote',
-  'prod_monogram_cap',
-  'prod_velvet_strappy_heels',
-  'prod_platform_sneakers',
-  'prod_aurelia_watch',
-  'prod_kiddies_linen_set',
-]);
-
-export const DEFAULT_PRODUCTS: Product[] = [];
 
 export const DELETED_STUCK_ORDER_NUMBERS: ReadonlySet<string> = new Set([
   'HOO-2026-3580',
