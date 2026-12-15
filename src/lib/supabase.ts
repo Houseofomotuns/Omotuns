@@ -205,6 +205,7 @@ export interface SupabaseOrderRow {
   customer_phone?: string | null;
   phone?: string | null;
   customer_address?: string | null;
+  customer_city?: string | null;
   address?: string | null;
   city?: string | null;
   state?: string | null;
@@ -234,13 +235,13 @@ export function mapSupabaseRowToOrder(row: SupabaseOrderRow, cached?: Order): Or
   const rawItems = Array.isArray(row.items)
     ? (row.items as OrderItem[])
     : cached?.items || [];
-  const items: OrderItem[] = rawItems.map((it) => ({
-    productId: String(it.productId || 'item'),
+  const items: OrderItem[] = rawItems.map((it, idx) => ({
+    productId: String(it.productId || cached?.items?.[idx]?.productId || 'item'),
     name: String(it.name || 'Item'),
-    image: String(it.image || ''),
+    image: String(it.image || cached?.items?.[idx]?.image || ''),
     price: Math.max(0, Number(it.price) || 0),
-    size: String(it.size || 'One Size'),
-    color: String(it.color || 'Default'),
+    size: String(it.size || 'Standard'),
+    color: String(it.color || ''),
     quantity: Math.max(1, Math.floor(Number(it.quantity) || 1)),
   }));
   const total = Math.max(0, Number(row.total ?? cached?.total ?? 0) || 0);
@@ -259,7 +260,7 @@ export function mapSupabaseRowToOrder(row: SupabaseOrderRow, cached?: Order): Or
     customerEmail: String(row.customer_email || cached?.customerEmail || ''),
     customerPhone: String(row.customer_phone || row.phone || cached?.customerPhone || ''),
     address: String(row.customer_address || row.address || cached?.address || ''),
-    city: String(row.city || cached?.city || ''),
+    city: String(row.customer_city || row.city || cached?.city || ''),
     state: String(row.state || cached?.state || 'Lagos'),
     deliveryMethod: ((row.delivery_method || cached?.deliveryMethod || 'Door Delivery') as DeliveryMethod),
     paymentMethod: ((row.payment_method || cached?.paymentMethod || 'Bank Transfer') as PaymentMethod),

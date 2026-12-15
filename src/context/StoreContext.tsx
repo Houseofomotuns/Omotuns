@@ -1827,6 +1827,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         quantity: item.quantity,
       }));
 
+      // Strip image/base64/id/description when saving to Supabase orders table so emails stay clean
+      const dbOrderItems = cart.slice(0, 50).map((i) => ({
+        name: String(i.name || '').trim().slice(0, 120),
+        price: Math.max(0, Number(i.price) || 0),
+        quantity: Math.max(1, Math.floor(Number(i.quantity) || 1)),
+        size: String(i.size || 'Standard').trim() || 'Standard',
+        color: String(i.color || '').trim(),
+      }));
+
       const streetAddress = (
         isPickup
           ? normalizeStorePickupAddress(settings.pickupAddress)
@@ -1882,6 +1891,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         customer_phone: savedOrder.customerPhone,
         phone: savedOrder.customerPhone,
         customer_address: fullCustomerAddress,
+        customer_city: cityValue,
         address: savedOrder.address,
         city: savedOrder.city,
         state: savedOrder.state,
@@ -1889,7 +1899,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         payment_method: savedOrder.paymentMethod,
         payment_status: savedOrder.paymentStatus,
         status: savedOrder.status,
-        items: savedOrder.items,
+        items: dbOrderItems,
         subtotal: savedOrder.subtotal,
         delivery_fee: savedOrder.deliveryFee,
         waybill_fee: savedOrder.waybillFee || 0,
@@ -1910,7 +1920,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         customer_email: savedOrder.customerEmail,
         phone: savedOrder.customerPhone,
         customer_address: fullCustomerAddress,
-        items: savedOrder.items,
+        customer_city: cityValue,
+        items: dbOrderItems,
         total: savedOrder.total,
         status: savedOrder.status,
         created_at: nowIso,
