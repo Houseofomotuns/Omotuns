@@ -1,50 +1,32 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import type { User as SupabaseAuthUser } from '@supabase/supabase-js';
 import {
-  User,
-  createUserWithEmailAndPassword,
-  onAuthStateChanged,
-  sendEmailVerification,
-  signInWithEmailAndPassword,
-  signInWithPopup,
-  signOut,
-  updateProfile as updateAuthProfile,
-} from 'firebase/auth';
-import {
-  collection,
-  deleteDoc,
-  doc,
-  getDoc,
-  getDocFromServer,
-  getDocs,
-  getDocsFromServer,
-  onSnapshot,
-  query,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-  where,
-  writeBatch,
-} from 'firebase/firestore';
-import {
-  auth,
-  db,
-  googleProvider,
-  handleFirestoreError,
-  isFirestoreQuotaError,
-  isFirestoreTransientOrQuotaError,
-  OperationType,
-} from '../lib/firebase';
-import {
+  SupabaseBannerRow,
+  SupabaseCategoryRow,
+  SupabaseNotificationRow,
+  SupabaseOrderRow,
   SupabaseProductRow,
   SupabasePromoRow,
+  SupabaseReviewRow,
+  SupabaseSettingsRow,
   getSupabaseWriteClient,
+  isColumnMissingError,
+  isTableMissingError,
+  mapSupabaseRowToBanner,
+  mapSupabaseRowToCategory,
+  mapSupabaseRowToNotification,
+  mapSupabaseRowToOrder,
   mapSupabaseRowToProduct,
   mapSupabaseRowToPromo,
+  mapSupabaseRowToReview,
+  mapSupabaseRowToSettings,
   supabase,
 } from '../lib/supabase';
 import {
   ADMIN_EMAIL,
+  AdminNotification,
   AppRoute,
+  AppUser,
   BRAND_LOGO_URL,
   Banner,
   CATEGORIES,
@@ -66,19 +48,15 @@ import {
   StoreSettings,
   UserProfile,
   normalizeCategoryList,
-  normalizeCategoryName,
 } from '../types';
 import {
   DEFAULT_BANNER,
   DEFAULT_CATEGORIES,
   DEFAULT_SETTINGS,
-  DELETED_STUCK_ORDER_IDS,
-  DELETED_STUCK_TRACKING_KEYS,
   DEMO_PRODUCT_IDS,
   STORE_ADDRESS,
   isDeletedStuckOrder,
   isLegacyStoreAddress,
-  makeTrackingLookupKey,
   matchesOrderReferenceOrId,
   normalizeStorePickupAddress,
 } from '../data/seedData';
@@ -110,22 +88,32 @@ function setMetaContent(attr: 'name' | 'property', key: string, content: string)
   el.setAttribute('content', content);
 }
 
+function mapSupabaseAuthUser(u: SupabaseAuthUser | null | undefined): AppUser | null {
+  if (!u) return null;
+  const meta = (u.user_metadata || {}) as Record<string, unknown>;
+  const appMeta = (u.app_metadata || {}) as Record<string, unknown>;
+  const provider = String(appMeta.provider || '').toLowerCase();
+  const displayName =
+    (typeof meta.full_name === 'string' && meta.full_name.trim()) ||
+    (typeof meta.name === 'string' && meta.name.trim()) ||
+    (u.email ? u.email.split('@')[0] : null);
+  const emailVerified = Boolean(
+    u.email_confirmed_at ||
+      (u as { confirmed_at?: string | null }).confirmed_at ||
+      provider === 'google'
+  );
+  return {
+    uid: u.id,
+    email: u.email ?? null,
+    displayName,
+    emailVerified,
+  };
+}
+
 interface ToastMessage {
   id: number;
   text: string;
   tone: 'success' | 'error' | 'info';
-}
-
-export interface MigrationResult {
-  migratedProducts: number;
-  skippedProducts: number;
-  migratedOrders: number;
-  skippedOrders: number;
-  migratedReviews: number;
-  skippedReviews: number;
-  migratedSettings: boolean;
-  skippedSettings: boolean;
-  foundAnyLocalData: boolean;
 }
 
 interface StoreContextValue {
@@ -153,11 +141,13 @@ interface StoreContextValue {
   settings: StoreSettings;
   reviews: Review[];
   orders: Order[];
+  adminNotifications: AdminNotification[];
+  unreadNotificationCount: number;
   allCustomers: UserProfile[];
   loadingCatalog: boolean;
 
   // Auth
-  user: User | null;
+  user: AppUser | null;
   userProfile: UserProfile | null;
   isAdmin: boolean;
   authLoading: boolean;
@@ -232,6 +222,8 @@ interface StoreContextValue {
   togglePromoActive: (promo: PromoBanner) => Promise<void>;
   deletePromo: (promoId: string) => Promise<void>;
   saveSettings: (settings: StoreSettings) => Promise<void>;
+  markNotificationRead: (notificationId: string) => Promise<void>;
+  markAllNotificationsRead: () => Promise<void>;
   updateOrderStatus: (
     orderId: string,
     status: OrderStatus,
@@ -239,11 +231,6 @@ interface StoreContextValue {
     rejectionReason?: string
   ) => Promise<void>;
   fetchAllCustomers: () => Promise<void>;
-  seedDatabaseDefaults: () => Promise<void>;
-  syncFromFirestore: (options?: { silentToast?: boolean }) => Promise<void>;
-  syncingFromCloud: boolean;
-  migrateLocalDataToFirestore: () => Promise<MigrationResult | null>;
-  migratingToCloud: boolean;
 
   // Toast
   toasts: ToastMessage[];
@@ -254,21 +241,28 @@ const StoreContext = createContext<StoreContextValue | null>(null);
 
 const LOCAL_CART_KEY = 'hoo_cart_v1';
 const LOCAL_WISHLIST_KEY = 'hoo_wishlist_v1';
-const LEGACY_PRODUCTS_KEY = 'hoo_cached_products_v1';
-const LEGACY_ORDERS_KEY = 'hoo_local_orders_v1';
-const LEGACY_LAST_ORDER_KEY = 'hoo_last_order_v1';
-const LEGACY_REVIEWS_KEY = 'hoo_cached_reviews_v1';
-const LEGACY_SETTINGS_KEY = 'hoo_cached_settings_v1';
-const LEGACY_CATEGORIES_KEY = 'hoo_cached_categories_v1';
-const LEGACY_BANNER_KEY = 'hoo_cached_banner_v1';
+const LOCAL_ORDERS_KEY = 'hoo_local_orders_v1';
+const LOCAL_LAST_ORDER_KEY = 'hoo_last_order_v1';
+const LOCAL_REVIEWS_KEY = 'hoo_cached_reviews_v1';
+const LOCAL_SETTINGS_KEY = 'hoo_cached_settings_v1';
+const LOCAL_CATEGORIES_KEY = 'hoo_cached_categories_v1';
+const LOCAL_BANNER_KEY = 'hoo_cached_banner_v1';
 
-function readLocalBackupJson<T>(key: string): T | null {
+function readLocalJson<T>(key: string): T | null {
   try {
     const raw = localStorage.getItem(key);
     if (!raw) return null;
     return JSON.parse(raw) as T;
   } catch {
     return null;
+  }
+}
+
+function writeLocalJson(key: string, value: unknown): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // ignore storage quota errors
   }
 }
 
@@ -295,8 +289,7 @@ function normalizeLegacyOrder(order: Order): Order {
 
   if (isPaystackOrder(order) && order.paymentStatus !== 'Payment Rejected') {
     const fallbackPaidAt =
-      order.paidAt ||
-      (typeof order.createdAt === 'string' ? order.createdAt : undefined);
+      order.paidAt || (typeof order.createdAt === 'string' ? order.createdAt : undefined);
     return {
       ...order,
       address: normalizedAddress,
@@ -351,7 +344,6 @@ function parseLocationState(
   }
   if (lower === '/wishlist') return { route: 'wishlist', trackCode, trackEmail };
   if (lower === '/admin') return { route: 'admin', trackCode, trackEmail };
-  if (lower === '/admin/migrate') return { route: 'home', trackCode, trackEmail };
   if (lower === '/about' || lower === '/about-us') {
     return { route: 'about', trackCode, trackEmail };
   }
@@ -413,8 +405,6 @@ function buildRoutePath(
       return '/wishlist';
     case 'admin':
       return '/admin';
-    case 'admin-migrate':
-      return '/admin/migrate';
     case 'about':
       return '/about';
     case 'contact':
@@ -478,10 +468,6 @@ const ROUTE_META: Record<AppRoute, { title: string; description: string }> = {
   admin: {
     title: 'Store Admin Dashboard | House of Omotuns',
     description: 'Manage products, orders, customer reviews, and store settings.',
-  },
-  'admin-migrate': {
-    title: 'Product Migration | House of Omotuns',
-    description: 'Admin-only tool to migrate products from Firestore to Supabase.',
   },
   about: {
     title: 'About Us | House of Omotuns',
@@ -561,46 +547,62 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const [supabaseProducts, setSupabaseProducts] = useState<Product[]>([]);
   const [hasLoadedProducts, setHasLoadedProducts] = useState(false);
-  const [categories, setCategories] = useState<Category[]>(DEFAULT_CATEGORIES);
-  const [banner, setBanner] = useState<Banner>(DEFAULT_BANNER);
+  const [categories, setCategories] = useState<Category[]>(() => {
+    const cached = readLocalJson<Category[]>(LOCAL_CATEGORIES_KEY);
+    return Array.isArray(cached) && cached.length === CATEGORIES.length ? cached : DEFAULT_CATEGORIES;
+  });
+  const [banner, setBanner] = useState<Banner>(() => {
+    const cached = readLocalJson<Banner>(LOCAL_BANNER_KEY);
+    return cached && typeof cached === 'object' ? { ...DEFAULT_BANNER, ...cached } : DEFAULT_BANNER;
+  });
   const [promos, setPromos] = useState<PromoBanner[]>([]);
   const [promosTableMissing, setPromosTableMissing] = useState(false);
-  const [settings, setSettings] = useState<StoreSettings>(DEFAULT_SETTINGS);
-  const [reviews, setReviews] = useState<Review[]>([]);
-  const [firestoreOrders, setFirestoreOrders] = useState<Order[]>([]);
+  const [settings, setSettings] = useState<StoreSettings>(() => {
+    const cached = readLocalJson<Partial<StoreSettings>>(LOCAL_SETTINGS_KEY);
+    return cached && typeof cached === 'object'
+      ? {
+          ...DEFAULT_SETTINGS,
+          ...cached,
+          adminEmail: cached.adminEmail || ADMIN_EMAIL,
+          pickupAddress: normalizeStorePickupAddress(cached.pickupAddress),
+        }
+      : { ...DEFAULT_SETTINGS, adminEmail: ADMIN_EMAIL };
+  });
+  const [reviews, setReviews] = useState<Review[]>(() => {
+    const cached = readLocalJson<Review[]>(LOCAL_REVIEWS_KEY);
+    return Array.isArray(cached) ? cached : [];
+  });
+  const [supabaseOrders, setSupabaseOrders] = useState<Order[]>(() => {
+    const cached = readLocalJson<Order[]>(LOCAL_ORDERS_KEY);
+    return Array.isArray(cached)
+      ? cached.filter((o) => !isDeletedStuckOrder(o)).map(normalizeLegacyOrder)
+      : [];
+  });
+  const [adminNotifications, setAdminNotifications] = useState<AdminNotification[]>([]);
   const [allCustomers, setAllCustomers] = useState<UserProfile[]>([]);
-  const [lastOrder, setLastOrder] = useState<Order | null>(null);
-  const [syncingFromCloud, setSyncingFromCloud] = useState(false);
-  const [migratingToCloud, setMigratingToCloud] = useState(false);
+  const [lastOrder, setLastOrder] = useState<Order | null>(() =>
+    readLocalJson<Order>(LOCAL_LAST_ORDER_KEY)
+  );
 
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser] = useState<AppUser | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
 
   const [rawCart, setRawCart] = useState<CartItem[]>(() => {
-    try {
-      const raw = localStorage.getItem(LOCAL_CART_KEY);
-      return raw ? (JSON.parse(raw) as CartItem[]) : [];
-    } catch {
-      return [];
-    }
+    const raw = readLocalJson<CartItem[]>(LOCAL_CART_KEY);
+    return Array.isArray(raw) ? raw : [];
   });
   const [wishlistIds, setWishlistIds] = useState<string[]>(() => {
-    try {
-      const raw = localStorage.getItem(LOCAL_WISHLIST_KEY);
-      return raw ? (JSON.parse(raw) as string[]) : [];
-    } catch {
-      return [];
-    }
+    const raw = readLocalJson<string[]>(LOCAL_WISHLIST_KEY);
+    return Array.isArray(raw) ? raw : [];
   });
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [showWelcomeModal, setShowWelcomeModal] = useState(false);
-  const purgedStuckOrdersRef = useRef(false);
-  const syncedPaystackOrdersRef = useRef<Set<string>>(new Set());
-  const quotaHitRef = useRef(false);
+  const toastedOrderNotificationsRef = useRef<Set<string>>(new Set());
   const productsFetchGenRef = useRef(0);
   const productsCategoriesColRef = useRef<boolean | null>(null);
+  const userProfilesMissingRef = useRef(false);
   const selectedProductIdRef = useRef<string | null>(selectedProductId);
   selectedProductIdRef.current = selectedProductId;
 
@@ -616,28 +618,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }, 3500);
   }, []);
 
-  const handleTransientOrQuotaListenerError = useCallback(
-    (error: unknown, operationType: OperationType, path: string): boolean => {
-      if (isFirestoreTransientOrQuotaError(error)) {
-        if (isFirestoreQuotaError(error) && !quotaHitRef.current) {
-          quotaHitRef.current = true;
-          setHasLoadedProducts(true);
-          console.warn(`Firestore daily read quota reached (${path}).`);
-          showToast('Database daily read quota reached — please try again shortly.', 'info');
-        }
-        return true;
-      }
-      handleFirestoreError(error, operationType, path);
-    },
-    [showToast]
-  );
-
   const isAdmin = Boolean(user && user.email?.toLowerCase() === ADMIN_EMAIL && user.emailVerified);
 
-  // Storefront products come exclusively from Supabase `products` table
   const products = supabaseProducts;
 
-  // Live-synced cart: always resolves price, name, and color-specific image from live products catalog
   const cart = useMemo<CartItem[]>(() => {
     return rawCart.map((item) => {
       const liveProduct = products.find((p) => p.id === item.productId);
@@ -653,23 +637,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
   }, [rawCart, products]);
 
-  // Note: Legacy localStorage keys are intentionally preserved intact as a local backup.
-
-  // Persist guest cart & wishlist locally (signed-in users also sync directly to Firestore subcollections)
   useEffect(() => {
-    try {
-      localStorage.setItem(LOCAL_CART_KEY, JSON.stringify(rawCart));
-    } catch {
-      // ignore storage quota errors
-    }
+    writeLocalJson(LOCAL_CART_KEY, rawCart);
   }, [rawCart]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(LOCAL_WISHLIST_KEY, JSON.stringify(wishlistIds));
-    } catch {
-      // ignore
-    }
+    writeLocalJson(LOCAL_WISHLIST_KEY, wishlistIds);
   }, [wishlistIds]);
 
   const navigate = useCallback(
@@ -715,7 +688,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [selectedBlogSlug, selectedProductId]
   );
 
-  // Sync browser Back/Forward navigation with app route state
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const handlePopState = () => {
@@ -731,7 +703,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  // Update <title> and OG/Twitter meta tags dynamically for every route & shared product
   useEffect(() => {
     if (typeof document === 'undefined') return;
     const activeProduct =
@@ -776,111 +747,118 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setMetaContent('name', 'twitter:image', DEFAULT_OG_IMAGE);
   }, [route, selectedProductId, selectedBlogSlug, products]);
 
-  // Auth listener & user profile sync
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (firebaseUser) => {
-      setUser(firebaseUser);
-      if (!firebaseUser) {
-        setUserProfile(null);
-        setFirestoreOrders([]);
-        setAllCustomers([]);
-        setAuthLoading(false);
+  // Supabase Auth listener & user_profiles sync
+  const syncUserProfileFromSupabase = useCallback(async (appUser: AppUser | null) => {
+    if (!appUser) {
+      setUserProfile(null);
+      setAllCustomers([]);
+      return;
+    }
+    const isStoreAdmin = appUser.email?.toLowerCase() === ADMIN_EMAIL;
+    const fallbackProfile: UserProfile = {
+      uid: appUser.uid,
+      email: appUser.email || '',
+      displayName: appUser.displayName || appUser.email?.split('@')[0] || 'Customer',
+      phone: '',
+      defaultAddress: '',
+      defaultCity: '',
+      defaultState: 'Lagos',
+      role: isStoreAdmin ? 'admin' : 'customer',
+    };
+
+    if (userProfilesMissingRef.current) {
+      setUserProfile(fallbackProfile);
+      return;
+    }
+
+    try {
+      const { data, error } = await supabase
+        .from('user_profiles')
+        .select('*')
+        .eq('uid', appUser.uid)
+        .maybeSingle();
+
+      if (error) {
+        if (isTableMissingError(error)) {
+          userProfilesMissingRef.current = true;
+        }
+        setUserProfile(fallbackProfile);
         return;
       }
 
-      if (firebaseUser.emailVerified) {
-        const isStoreAdmin = firebaseUser.email?.toLowerCase() === ADMIN_EMAIL;
-        const fallbackProfile: UserProfile = {
-          uid: firebaseUser.uid,
-          email: firebaseUser.email || '',
-          displayName: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Customer',
-          phone: '',
-          defaultAddress: '',
-          defaultCity: '',
-          defaultState: 'Lagos',
-          role: isStoreAdmin ? 'admin' : 'customer',
+      if (data) {
+        const row = data as {
+          uid: string;
+          email?: string;
+          display_name?: string;
+          phone?: string;
+          default_address?: string;
+          default_city?: string;
+          default_state?: string;
+          role?: string;
+          cart_items?: CartItem[];
+          wishlist_ids?: string[];
         };
-        try {
-          const userRef = doc(db, 'users', firebaseUser.uid);
-          const snap = await getDoc(userRef);
-          if (!snap.exists()) {
-            await setDoc(userRef, {
-              ...fallbackProfile,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-            setUserProfile(fallbackProfile);
-          } else {
-            setUserProfile(snap.data() as UserProfile);
-          }
-        } catch (err) {
-          if (isFirestoreTransientOrQuotaError(err)) {
-            setUserProfile(fallbackProfile);
-          } else {
-            console.error('Profile sync error:', err);
-          }
+        setUserProfile({
+          uid: row.uid,
+          email: row.email || fallbackProfile.email,
+          displayName: row.display_name || fallbackProfile.displayName,
+          phone: row.phone || '',
+          defaultAddress: row.default_address || '',
+          defaultCity: row.default_city || '',
+          defaultState: row.default_state || 'Lagos',
+          role: row.role === 'admin' || isStoreAdmin ? 'admin' : 'customer',
+        });
+        if (Array.isArray(row.cart_items) && row.cart_items.length > 0 && rawCart.length === 0) {
+          setRawCart(row.cart_items);
         }
+        if (Array.isArray(row.wishlist_ids) && row.wishlist_ids.length > 0 && wishlistIds.length === 0) {
+          setWishlistIds(row.wishlist_ids);
+        }
+      } else {
+        setUserProfile(fallbackProfile);
+        void supabase.from('user_profiles').upsert(
+          {
+            uid: fallbackProfile.uid,
+            email: fallbackProfile.email,
+            display_name: fallbackProfile.displayName,
+            phone: '',
+            default_address: '',
+            default_city: '',
+            default_state: 'Lagos',
+            role: fallbackProfile.role,
+          },
+          { onConflict: 'uid' }
+        );
       }
+    } catch {
+      setUserProfile(fallbackProfile);
+    }
+  }, [rawCart.length, wishlistIds.length]);
+
+  useEffect(() => {
+    let mounted = true;
+    void supabase.auth.getSession().then(({ data }) => {
+      if (!mounted) return;
+      const mapped = mapSupabaseAuthUser(data.session?.user);
+      setUser(mapped);
+      void syncUserProfileFromSupabase(mapped);
       setAuthLoading(false);
     });
-    return () => unsub();
-  }, []);
 
-  // Sync categories, banner, and store settings (never seeds demo/sample products)
-  const seedDatabaseDefaults = useCallback(async () => {
-    if (!isAdmin) return;
-    try {
-      const batch = writeBatch(db);
-      // Remove any legacy category documents so only the 7 unified categories exist
-      ['cat_clothes', 'cat_eye_glasses', 'cat_bags', 'cat_caps', 'cat_shoes', 'cat_watches', 'cat_kiddies'].forEach(
-        (legacyId) => {
-          batch.delete(doc(db, 'categories', legacyId));
-        }
-      );
-      // Remove any legacy demo/sample products from Firestore
-      DEMO_PRODUCT_IDS.forEach((demoId) => {
-        batch.delete(doc(db, 'products', demoId));
-      });
-      DEFAULT_CATEGORIES.forEach((cat) => {
-        batch.set(doc(db, 'categories', cat.id), {
-          name: cat.name,
-          slug: cat.slug,
-          image: cat.image,
-          description: cat.description,
-          sortOrder: cat.sortOrder,
-          isVisible: cat.isVisible,
-          updatedAt: serverTimestamp(),
-        });
-      });
-      batch.set(doc(db, 'banners', DEFAULT_BANNER.id), {
-        title: DEFAULT_BANNER.title,
-        subtitle: DEFAULT_BANNER.subtitle,
-        ctaText: DEFAULT_BANNER.ctaText,
-        image: DEFAULT_BANNER.image,
-        flashSaleEndAt: DEFAULT_BANNER.flashSaleEndAt || '',
-        isActive: DEFAULT_BANNER.isActive,
-        updatedAt: serverTimestamp(),
-      });
-      batch.set(doc(db, 'settings', 'storeConfig'), {
-        ...DEFAULT_SETTINGS,
-        updatedAt: serverTimestamp(),
-      });
+    const { data: authSub } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!mounted) return;
+      const mapped = mapSupabaseAuthUser(session?.user);
+      setUser(mapped);
+      void syncUserProfileFromSupabase(mapped);
+      setAuthLoading(false);
+    });
 
-      await batch.commit();
-      showToast('Store settings & categories synced (demo products removed)', 'success');
-    } catch (error) {
-      if (isFirestoreTransientOrQuotaError(error)) {
-        showToast(
-          isFirestoreQuotaError(error)
-            ? 'Database quota reached for today — try syncing later.'
-            : 'Database is currently offline — will sync once connected.',
-          'info'
-        );
-        return;
-      }
-      handleFirestoreError(error, OperationType.WRITE, 'settings/storeConfig');
-    }
-  }, [isAdmin, showToast]);
+    return () => {
+      mounted = false;
+      authSub.subscription.unsubscribe();
+    };
+  }, [syncUserProfileFromSupabase]);
 
   // Live Products Loader & Realtime Subscription from Supabase `products` table
   const fetchProductsFromSupabase = useCallback(async () => {
@@ -888,8 +866,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const client = isAdmin ? getSupabaseWriteClient() : supabase;
 
     try {
-      // Fetch lightweight ordered catalog metadata first (~19 KB) so Postgres never hits 57014
-      // statement timeout sorting/serializing ~14 MB of base64 images in a single unpaginated query.
       const buildMetaSelect = (withCategoriesCol: boolean) => {
         const cols = withCategoriesCol
           ? 'id,name,price,description,video_url,category,categories,stock,is_active,created_at'
@@ -941,10 +917,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           productsCategoriesColRef.current === true
             ? 'id,name,price,description,image_url,images,video_url,category,categories,stock,is_active,created_at'
             : 'id,name,price,description,image_url,images,video_url,category,stock,is_active,created_at';
-        const { data, error } = await client
-          .from('products')
-          .select(chunkCols)
-          .in('id', ids);
+        const { data, error } = await client.from('products').select(chunkCols).in('id', ids);
 
         if (!error) {
           return Array.isArray(data) ? (data as unknown as SupabaseProductRow[]) : [];
@@ -1061,7 +1034,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         )
         .subscribe();
     } catch {
-      // Realtime optional; direct fetches still run on load and every mutation
+      // Realtime optional
     }
 
     return () => {
@@ -1072,6 +1045,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
   }, [fetchProductsFromSupabase]);
 
+  // Promos from Supabase
   const activePromos = useMemo<PromoBanner[]>(() => {
     const nowMs = Date.now();
     const matches = promos.filter((p) => {
@@ -1112,14 +1086,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       const { data, error } = await base.order('created_at', { ascending: false });
       if (error) {
-        const errCode = String((error as { code?: string }).code || '');
-        const errMsg = String(error.message || '').toLowerCase();
-        if (
-          errCode === 'PGRST205' ||
-          errCode === '42P01' ||
-          errMsg.includes('does not exist') ||
-          errMsg.includes('schema cache')
-        ) {
+        if (isTableMissingError(error)) {
           setPromosTableMissing(true);
           setPromos([]);
           return;
@@ -1140,815 +1107,233 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     void fetchPromosFromSupabase();
   }, [fetchPromosFromSupabase]);
 
-  // Live Settings, Categories, Banners, and Reviews Subscriptions from Firestore (cloud-synced across all devices)
-  useEffect(() => {
-    const reviewsQuery = isAdmin
-      ? collection(db, 'reviews')
-      : query(collection(db, 'reviews'), where('status', '==', 'published'));
-
-    const toMillis = (v: unknown) => {
-      if (!v) return 0;
-      if (typeof v === 'string') return Date.parse(v) || 0;
-      if (
-        typeof v === 'object' &&
-        'toMillis' in v &&
-        typeof (v as { toMillis: () => number }).toMillis === 'function'
-      ) {
-        return (v as { toMillis: () => number }).toMillis();
-      }
-      return 0;
-    };
-
-    const unsubSettings = onSnapshot(
-      doc(db, 'settings', 'storeConfig'),
-      (snap) => {
-        if (snap.exists()) {
-          const loaded = snap.data() as Partial<StoreSettings>;
-          const normalizedPickupAddress = normalizeStorePickupAddress(loaded.pickupAddress);
-          const nextSettings: StoreSettings = {
-            ...DEFAULT_SETTINGS,
-            ...loaded,
-            pickupAddress: normalizedPickupAddress,
-          };
-          setSettings(nextSettings);
-          if (isAdmin && isLegacyStoreAddress(loaded.pickupAddress) && !quotaHitRef.current) {
-            void updateDoc(doc(db, 'settings', 'storeConfig'), {
-              pickupAddress: STORE_ADDRESS,
-              updatedAt: serverTimestamp(),
-            }).catch(() => {});
-          }
-        }
-      },
-      (error) => {
-        handleTransientOrQuotaListenerError(error, OperationType.GET, 'settings/storeConfig');
-      }
-    );
-
-    const unsubCategories = onSnapshot(
-      collection(db, 'categories'),
-      (snap) => {
-        if (!snap.empty) {
-          const allowed = new Set<string>(CATEGORIES);
-          const list = snap.docs
-            .map((d) => ({ id: d.id, ...(d.data() as Omit<Category, 'id'>) }))
-            .filter((c) => allowed.has(c.name))
-            .sort((a, b) => a.sortOrder - b.sortOrder);
-          if (list.length === CATEGORIES.length) {
-            setCategories(list);
-          }
-        }
-      },
-      (error) => {
-        handleTransientOrQuotaListenerError(error, OperationType.LIST, 'categories');
-      }
-    );
-
-    const unsubBanners = onSnapshot(
-      collection(db, 'banners'),
-      (snap) => {
-        if (!snap.empty) {
-          const docSnap = snap.docs[0];
-          setBanner({ id: docSnap.id, ...(docSnap.data() as Omit<Banner, 'id'>) });
-        }
-      },
-      (error) => {
-        handleTransientOrQuotaListenerError(error, OperationType.LIST, 'banners');
-      }
-    );
-
-    const unsubReviews = onSnapshot(
-      reviewsQuery,
-      (snap) => {
-        const revList = snap.docs
-          .map((d) => ({
-            status: 'published' as ReviewStatus,
-            ...(d.data() as Omit<Review, 'id'>),
-            id: d.id,
-          }))
-          .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
-        setReviews(revList);
-      },
-      (error) => {
-        handleTransientOrQuotaListenerError(error, OperationType.LIST, 'reviews');
-      }
-    );
-
-    return () => {
-      unsubSettings();
-      unsubCategories();
-      unsubBanners();
-      unsubReviews();
-    };
-  }, [isAdmin, handleTransientOrQuotaListenerError]);
-
-  const syncFromFirestore = useCallback(async (options?: { silentToast?: boolean }) => {
-    setSyncingFromCloud(true);
+  // Supabase Settings, Categories, Banners, Reviews Loader
+  const fetchSettingsFromSupabase = useCallback(async () => {
     try {
-      const reviewsQuery = isAdmin
-        ? collection(db, 'reviews')
-        : query(collection(db, 'reviews'), where('status', '==', 'published'));
+      const { data, error } = await supabase
+        .from('settings')
+        .select('*')
+        .eq('id', 'storeConfig')
+        .maybeSingle();
 
-      const fetchCollection = async (q: Parameters<typeof getDocs>[0]) => {
-        try {
-          return await getDocsFromServer(q);
-        } catch {
-          return await getDocs(q);
+      if (error) {
+        if (!isTableMissingError(error)) {
+          console.warn('Supabase settings fetch warning:', error.message);
         }
-      };
-      const fetchSingleDoc = async (ref: Parameters<typeof getDoc>[0]) => {
-        try {
-          return await getDocFromServer(ref);
-        } catch {
-          return await getDoc(ref);
-        }
-      };
-
-      const [, catSnap, bannerSnap, settingsSnap, reviewsSnap] = await Promise.all([
-        fetchProductsFromSupabase(),
-        fetchCollection(collection(db, 'categories')),
-        fetchCollection(collection(db, 'banners')),
-        fetchSingleDoc(doc(db, 'settings', 'storeConfig')),
-        fetchCollection(reviewsQuery),
-      ]);
-
-      if (!catSnap.empty) {
-        const allowed = new Set<string>(CATEGORIES);
-        const list = catSnap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as Omit<Category, 'id'>) }))
-          .filter((c) => allowed.has(c.name))
-          .sort((a, b) => a.sortOrder - b.sortOrder);
-        if (list.length === CATEGORIES.length) {
-          setCategories(list);
-        }
-      }
-
-      if (!bannerSnap.empty) {
-        const docSnap = bannerSnap.docs[0];
-        setBanner({ id: docSnap.id, ...(docSnap.data() as Omit<Banner, 'id'>) });
-      }
-
-      if (settingsSnap.exists()) {
-        const loaded = settingsSnap.data() as Partial<StoreSettings>;
-        const normalizedPickupAddress = normalizeStorePickupAddress(loaded.pickupAddress);
-        setSettings({
-          ...DEFAULT_SETTINGS,
-          ...loaded,
-          pickupAddress: normalizedPickupAddress,
-        });
-        if (isAdmin && isLegacyStoreAddress(loaded.pickupAddress)) {
-          await updateDoc(doc(db, 'settings', 'storeConfig'), {
-            pickupAddress: STORE_ADDRESS,
-            updatedAt: serverTimestamp(),
-          });
-        }
-      } else if (isAdmin) {
-        await setDoc(doc(db, 'settings', 'storeConfig'), {
-          ...DEFAULT_SETTINGS,
-          updatedAt: serverTimestamp(),
-        });
-        setSettings(DEFAULT_SETTINGS);
-      }
-
-      const toMillis = (v: unknown) => {
-        if (!v) return 0;
-        if (typeof v === 'string') return Date.parse(v) || 0;
-        if (
-          typeof v === 'object' &&
-          'toMillis' in v &&
-          typeof (v as { toMillis: () => number }).toMillis === 'function'
-        ) {
-          return (v as { toMillis: () => number }).toMillis();
-        }
-        return 0;
-      };
-      setReviews(
-        reviewsSnap.docs
-          .map((d) => ({
-            status: 'published' as ReviewStatus,
-            ...(d.data() as Omit<Review, 'id'>),
-            id: d.id,
-          }))
-          .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt))
-      );
-
-      if (user && user.emailVerified) {
-        const ordersQuery = isAdmin
-          ? collection(db, 'orders')
-          : query(collection(db, 'orders'), where('userId', '==', user.uid));
-        const ordersSnap = await fetchCollection(ordersQuery);
-        const syncedOrders = ordersSnap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as Omit<Order, 'id'>) }))
-          .filter((o) => !isDeletedStuckOrder(o))
-          .map(normalizeLegacyOrder);
-        setFirestoreOrders(syncedOrders);
-      }
-
-      if (!options?.silentToast) {
-        showToast('Synced Products from Supabase & Settings from Cloud.', 'success');
-      }
-    } catch (error) {
-      if (isFirestoreTransientOrQuotaError(error)) {
-        showToast(
-          isFirestoreQuotaError(error)
-            ? 'Settings database daily quota reached — products remain live from Supabase.'
-            : 'Database is offline — check your internet connection.',
-          'info'
-        );
         return;
       }
-      handleFirestoreError(error, OperationType.GET, 'settings/storeConfig');
-    } finally {
-      setSyncingFromCloud(false);
-    }
-  }, [isAdmin, user, showToast, fetchProductsFromSupabase]);
 
-  const migrateLocalDataToFirestore = useCallback(async (): Promise<MigrationResult | null> => {
-    if (!isAdmin) {
-      showToast('Only the store admin can migrate data to cloud.', 'error');
-      return null;
+      if (data) {
+        const mapped = mapSupabaseRowToSettings(data as SupabaseSettingsRow);
+        setSettings(mapped);
+        writeLocalJson(LOCAL_SETTINGS_KEY, mapped);
+      }
+    } catch {
+      // keep cached/default settings
     }
+  }, []);
 
-    setMigratingToCloud(true);
+  const fetchCategoriesAndBannersFromSupabase = useCallback(async () => {
     try {
-      const localProductsRaw = readLocalBackupJson<Product[]>(LEGACY_PRODUCTS_KEY);
-      const localOrdersRaw = readLocalBackupJson<Order[]>(LEGACY_ORDERS_KEY);
-      const localLastOrderRaw = readLocalBackupJson<Order>(LEGACY_LAST_ORDER_KEY);
-      const localReviewsRaw = readLocalBackupJson<Review[]>(LEGACY_REVIEWS_KEY);
-      const localSettingsRaw = readLocalBackupJson<Partial<StoreSettings>>(LEGACY_SETTINGS_KEY);
-      const localCategoriesRaw = readLocalBackupJson<Category[]>(LEGACY_CATEGORIES_KEY);
-      const localBannerRaw = readLocalBackupJson<Banner>(LEGACY_BANNER_KEY);
+      const [catRes, banRes] = await Promise.all([
+        supabase.from('categories').select('*').order('sort_order', { ascending: true }),
+        supabase.from('banners').select('*').limit(1),
+      ]);
 
-      const localProducts = (Array.isArray(localProductsRaw) ? localProductsRaw : []).filter(
-        (p) => p && typeof p === 'object' && !DEMO_PRODUCT_IDS.has(String(p.id || ''))
-      );
-
-      // Combine local orders list + lastOrder backup, deduplicated locally
-      const mergedOrdersMap = new Map<string, Order>();
-      const pushLocalOrder = (ord: Order | null | undefined) => {
-        if (!ord || typeof ord !== 'object') return;
-        if (isDeletedStuckOrder(ord)) return;
-        const oid = sanitizeId(ord.id || ord.orderNumber || `ord_${Date.now()}`);
-        if (!mergedOrdersMap.has(oid)) {
-          mergedOrdersMap.set(oid, { ...ord, id: oid });
-        }
-      };
-      if (Array.isArray(localOrdersRaw)) {
-        localOrdersRaw.forEach((o) => pushLocalOrder(o));
-      }
-      if (localLastOrderRaw) {
-        pushLocalOrder(localLastOrderRaw);
-      }
-      const localOrdersList = Array.from(mergedOrdersMap.values());
-
-      const localReviews = (Array.isArray(localReviewsRaw) ? localReviewsRaw : []).filter(
-        (r) => r && typeof r === 'object' && r.productId
-      );
-
-      const foundAnyLocalData = Boolean(
-        localProducts.length > 0 ||
-          localOrdersList.length > 0 ||
-          localReviews.length > 0 ||
-          localSettingsRaw
-      );
-
-      const fetchServerCollection = async (colName: string) => {
-        const refCol = collection(db, colName);
-        try {
-          return await getDocsFromServer(refCol);
-        } catch {
-          return await getDocs(refCol);
-        }
-      };
-      const fetchServerDoc = async (colName: string, docId: string) => {
-        const refDoc = doc(db, colName, docId);
-        try {
-          return await getDocFromServer(refDoc);
-        } catch {
-          return await getDoc(refDoc);
-        }
-      };
-
-      const [existingProdSnap, existingOrdSnap, existingRevSnap, existingSettingsSnap, existingCatSnap, existingBannerSnap] =
-        await Promise.all([
-          fetchServerCollection('products'),
-          fetchServerCollection('orders'),
-          fetchServerCollection('reviews'),
-          fetchServerDoc('settings', 'storeConfig'),
-          fetchServerCollection('categories'),
-          fetchServerCollection('banners'),
-        ]);
-
-      const existingProductIds = new Set(existingProdSnap.docs.map((d) => d.id));
-      const existingOrderIds = new Set(existingOrdSnap.docs.map((d) => d.id));
-      const existingOrderNumbers = new Set(
-        existingOrdSnap.docs
-          .map((d) => String((d.data() as { orderNumber?: string }).orderNumber || '').trim().toLowerCase())
-          .filter(Boolean)
-      );
-      const existingReviewIds = new Set(existingRevSnap.docs.map((d) => d.id));
-
-      let migratedProducts = 0;
-      let skippedProducts = 0;
-      let migratedOrders = 0;
-      let skippedOrders = 0;
-      let migratedReviews = 0;
-      let skippedReviews = 0;
-      let migratedSettings = false;
-      let skippedSettings = false;
-
-      // 1. Migrate Products
-      for (const p of localProducts) {
-        const id = sanitizeId(p.id || `prod_${Date.now()}_${Math.floor(Math.random() * 1000)}`);
-        if (existingProductIds.has(id)) {
-          skippedProducts += 1;
-          continue;
-        }
-        const normalizedVariants = normalizeColorVariants(p.colorVariants).slice(0, 30);
-        const computedColors =
-          normalizedVariants.length > 0
-            ? normalizedVariants.map((v) => v.name.slice(0, 40))
-            : (Array.isArray(p.colors) ? p.colors.map(String) : []).slice(0, 30);
-        const computedStock =
-          normalizedVariants.length > 0
-            ? normalizedVariants.reduce((sum, v) => sum + v.stock, 0)
-            : Math.max(0, Number(p.stock) || 0);
-        const rawImages = Array.isArray(p.images) ? p.images.filter((img) => typeof img === 'string' && img.length > 0) : [];
-        let safeImages = rawImages.length > 0 ? rawImages.slice(0, 8) : [BRAND_LOGO_URL];
-
-        const safeVariants = normalizedVariants.map((v) => ({ ...v }));
-        const calcBytes = () =>
-          safeImages.reduce((sum, img) => sum + img.length, 0) +
-          safeVariants.reduce((sum, v) => sum + (v.image?.length || 0) + (v.swatchImage?.length || 0), 0);
-        if (calcBytes() > 880000) {
-          safeImages = safeImages.slice(0, 1);
-        }
-
-        const productPayload = {
-          name: String(p.name || 'Untitled Product').trim().slice(0, 120) || 'Untitled Product',
-          category: normalizeCategoryName(p.category),
-          price: Math.max(0, Number(p.price) || 0),
-          oldPrice: Math.max(0, Number(p.oldPrice ?? p.price) || 0),
-          stock: computedStock,
-          sizes: (Array.isArray(p.sizes) ? p.sizes.map((s) => String(s).slice(0, 30)) : []).slice(0, 12),
-          colors: computedColors.slice(0, 30),
-          colorVariants: safeVariants,
-          images: safeImages,
-          ...(() => {
-            const rawRec = p as unknown as Record<string, unknown>;
-            const v =
-              typeof rawRec.videoUrl === 'string' && rawRec.videoUrl.trim()
-                ? rawRec.videoUrl.trim().slice(0, 500)
-                : typeof rawRec.video_url === 'string' && rawRec.video_url.trim()
-                ? rawRec.video_url.trim().slice(0, 500)
-                : '';
-            return v ? { videoUrl: v } : {};
-          })(),
-          description: String(p.description || '').trim().slice(0, 2500),
-          isFlashSale: Boolean(p.isFlashSale),
-          isTrending: Boolean(p.isTrending),
-          isBestSeller: Boolean(p.isBestSeller),
-          isNewArrival: Boolean(p.isNewArrival),
-          isVisible: p.isVisible !== undefined ? Boolean(p.isVisible) : true,
-          ratingAvg: Math.min(5, Math.max(0, Number(p.ratingAvg ?? 5) || 0)),
-          reviewCount: Math.max(0, Number(p.reviewCount ?? 0) || 0),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        };
-
-        await setDoc(doc(db, 'products', id), productPayload);
-        existingProductIds.add(id);
-        migratedProducts += 1;
-      }
-
-      // 2. Migrate Orders
-      const allowedDeliveryMethods: DeliveryMethod[] = [
-        'Pick up in store',
-        'Ifo / Sango Delivery',
-        'Waybill (outside Ogun State)',
-        'Door Delivery',
-        'Pickup',
-      ];
-      const allowedOrderStatuses: OrderStatus[] = [
-        'Ordered',
-        'Processing',
-        'Shipped',
-        'Out for Delivery',
-        'Ready for Pickup',
-        'Picked Up',
-        'Delivered',
-        'Cancelled',
-      ];
-      const allowedPaymentStatuses: PaymentStatus[] = [
-        'Awaiting Verification',
-        'Paid - Bank Transfer',
-        'Paid - Paystack',
-        'Payment Rejected',
-        'Paid',
-      ];
-
-      for (const o of localOrdersList) {
-        const orderId = sanitizeId(o.id || o.orderNumber || `ord_${Date.now()}_${Math.floor(Math.random() * 1000)}`);
-        const orderNumber =
-          String(o.orderNumber || orderId).trim().slice(0, 40) ||
-          `HOO-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
-
-        if (
-          existingOrderIds.has(orderId) ||
-          existingOrderNumbers.has(orderNumber.toLowerCase())
-        ) {
-          skippedOrders += 1;
-          continue;
-        }
-
-        const safePhoneRaw = String(o.customerPhone || '').trim().slice(0, 40);
-        const safePhone = safePhoneRaw.length >= 5 ? safePhoneRaw : '0000000000';
-        const safeDeliveryMethod: DeliveryMethod = allowedDeliveryMethods.includes(o.deliveryMethod)
-          ? o.deliveryMethod
-          : 'Door Delivery';
-        const isPaystack = isPaystackOrder(o);
-        const safePaymentMethod: PaymentMethod = isPaystack ? 'Paystack' : 'Bank Transfer';
-        const safePaymentStatus: PaymentStatus = allowedPaymentStatuses.includes(o.paymentStatus)
-          ? isPaystack && o.paymentStatus !== 'Payment Rejected'
-            ? 'Paid'
-            : o.paymentStatus
-          : isPaystack
-          ? 'Paid'
-          : 'Awaiting Verification';
-        const safeStatus: OrderStatus = allowedOrderStatuses.includes(o.status) ? o.status : 'Ordered';
-        const rawUserId = String(o.userId || '').trim();
-        const safeUserId =
-          rawUserId && /^[a-zA-Z0-9_\-]+$/.test(rawUserId) && rawUserId.length <= 128
-            ? rawUserId
-            : 'guest';
-
-        const mappedItems: OrderItem[] =
-          Array.isArray(o.items) && o.items.length > 0
-            ? o.items.slice(0, 50).map((it) => ({
-                productId: String(it.productId || 'migrated_item'),
-                name: String(it.name || 'Order Item'),
-                image: String(it.image || BRAND_LOGO_URL),
-                price: Math.max(0, Number(it.price) || 0),
-                size: String(it.size || 'One Size'),
-                color: String(it.color || 'Default'),
-                quantity: Math.max(1, Math.floor(Number(it.quantity) || 1)),
-              }))
-            : [
-                {
-                  productId: 'migrated_item',
-                  name: 'Migrated Order Item',
-                  image: BRAND_LOGO_URL,
-                  price: Math.max(0, Number(o.total) || 0),
-                  size: 'One Size',
-                  color: 'Default',
-                  quantity: 1,
-                },
-              ];
-
-        const subtotal = Math.max(0, Number(o.subtotal ?? o.total ?? 0) || 0);
-        const deliveryFee = Math.max(0, Number(o.deliveryFee ?? 0) || 0);
-        const waybillFee = Math.max(0, Number(o.waybillFee ?? 0) || 0);
-        const total = Math.max(0, Number(o.total ?? subtotal + deliveryFee + waybillFee) || 0);
-
-        const orderFieldsForTracking = {
-          orderNumber,
-          userId: safeUserId,
-          customerName: String(o.customerName || 'Customer').trim().slice(0, 120) || 'Customer',
-          customerEmail:
-            String(o.customerEmail || 'customer@houseofomotuns.com').trim().slice(0, 140) ||
-            'customer@houseofomotuns.com',
-          customerPhone: safePhone,
-          address: (
-            safeDeliveryMethod === 'Pick up in store' || safeDeliveryMethod === 'Pickup'
-              ? normalizeStorePickupAddress(o.address || settings.pickupAddress)
-              : String(o.address || settings.pickupAddress || 'Store Pickup').trim()
-          ).slice(0, 500) || STORE_ADDRESS,
-          city: String(
-            (safeDeliveryMethod === 'Pick up in store' || safeDeliveryMethod === 'Pickup') &&
-              isLegacyStoreAddress(o.address)
-              ? 'Ojokoro'
-              : o.city || 'Lagos'
-          )
-            .trim()
-            .slice(0, 100) || 'Lagos',
-          state: String(
-            (safeDeliveryMethod === 'Pick up in store' || safeDeliveryMethod === 'Pickup') &&
-              isLegacyStoreAddress(o.address)
-              ? 'Lagos'
-              : o.state || 'Lagos'
-          )
-            .trim()
-            .slice(0, 100) || 'Lagos',
-          deliveryMethod: safeDeliveryMethod,
-          paymentMethod: safePaymentMethod,
-          paymentStatus: safePaymentStatus,
-          ...(typeof o.paidAt === 'string' && o.paidAt.trim()
-            ? { paidAt: o.paidAt.trim().slice(0, 60) }
-            : {}),
-          status: safeStatus,
-          items: mappedItems,
-          subtotal,
-          deliveryFee,
-          ...(waybillFee > 0 ? { waybillFee } : {}),
-          total,
-          ...(o.recipientIsMe !== undefined ? { recipientIsMe: Boolean(o.recipientIsMe) } : {}),
-          ...(typeof o.recipientName === 'string' && o.recipientName.trim()
-            ? { recipientName: o.recipientName.trim().slice(0, 100) }
-            : {}),
-          ...(typeof o.recipientPhone === 'string' && o.recipientPhone.trim()
-            ? { recipientPhone: o.recipientPhone.trim().slice(0, 30) }
-            : {}),
-          ...(typeof o.orderNote === 'string' && o.orderNote.trim()
-            ? { orderNote: o.orderNote.trim().slice(0, 500) }
-            : {}),
-          ...(typeof o.receiptImage === 'string' && o.receiptImage.trim()
-            ? { receiptImage: o.receiptImage.slice(0, 850000) }
-            : {}),
-          ...(typeof o.paymentRejectionReason === 'string' && o.paymentRejectionReason.trim()
-            ? { paymentRejectionReason: o.paymentRejectionReason.trim().slice(0, 300) }
-            : {}),
-          ...(o.stockState === 'deducted' || o.stockState === 'restored'
-            ? { stockState: o.stockState }
-            : {}),
-        };
-
-        await setDoc(doc(db, 'orders', orderId), {
-          ...orderFieldsForTracking,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-
-        try {
-          const trackingKey = makeTrackingLookupKey(
-            'ordnum',
-            orderFieldsForTracking.orderNumber,
-            orderFieldsForTracking.customerEmail
-          );
-          const trackingSnap = await getDoc(doc(db, 'orderTracking', trackingKey));
-          if (!trackingSnap.exists()) {
-            await setDoc(doc(db, 'orderTracking', trackingKey), {
-              ...orderFieldsForTracking,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-          }
-        } catch {
-          // Non-fatal if tracking doc already exists
-        }
-
-        existingOrderIds.add(orderId);
-        existingOrderNumbers.add(orderNumber.toLowerCase());
-        migratedOrders += 1;
-      }
-
-      // 3. Migrate Reviews
-      for (const r of localReviews) {
-        const reviewId = sanitizeId(
-          r.id || `rev_${r.productId}_${r.userId || 'user'}_${Date.now()}`
-        );
-        if (existingReviewIds.has(reviewId)) {
-          skippedReviews += 1;
-          continue;
-        }
-        const productId = sanitizeId(r.productId || 'general');
-        const reviewerId = sanitizeId(r.userId || user?.uid || 'migrated_customer');
-        const hasAdminReply = typeof r.adminReply === 'string' && r.adminReply.trim().length > 0;
-        const reviewPayload = {
-          productId,
-          userId: reviewerId,
-          userName: String(r.userName || 'Verified Customer').trim().slice(0, 80) || 'Customer',
-          rating: Math.min(5, Math.max(1, Math.round(Number(r.rating) || 5))),
-          comment: String(r.comment || 'Great product!').trim().slice(0, 1000) || 'Great product!',
-          verifiedPurchase: Boolean(r.verifiedPurchase ?? true),
-          status: (r.status === 'hidden' ? 'hidden' : 'published') as ReviewStatus,
-          ...(hasAdminReply ? { adminReply: r.adminReply!.trim().slice(0, 500) } : {}),
-          createdAt: serverTimestamp(),
-          ...(hasAdminReply || r.updatedAt ? { updatedAt: serverTimestamp() } : {}),
-        };
-
-        await setDoc(doc(db, 'reviews', reviewId), reviewPayload);
-        existingReviewIds.add(reviewId);
-        migratedReviews += 1;
-      }
-
-      // 4. Migrate Settings (if local settings exist and settings/storeConfig does not yet exist in Firestore)
-      if (localSettingsRaw && typeof localSettingsRaw === 'object') {
-        if (existingSettingsSnap.exists()) {
-          skippedSettings = true;
-        } else {
-          const mergedSettings: StoreSettings = {
-            storeName: String(localSettingsRaw.storeName || DEFAULT_SETTINGS.storeName).trim().slice(0, 80),
-            slogan: String(localSettingsRaw.slogan || DEFAULT_SETTINGS.slogan).trim().slice(0, 120),
-            contactEmail: String(localSettingsRaw.contactEmail || DEFAULT_SETTINGS.contactEmail).trim().slice(0, 120),
-            whatsappNumber: String(localSettingsRaw.whatsappNumber || DEFAULT_SETTINGS.whatsappNumber).trim().slice(0, 30),
-            instagramHandle: String(localSettingsRaw.instagramHandle || DEFAULT_SETTINGS.instagramHandle).trim().slice(0, 60),
-            tiktokHandle: String(localSettingsRaw.tiktokHandle || DEFAULT_SETTINGS.tiktokHandle).trim().slice(0, 60),
-            freeDeliveryThreshold: Math.max(
-              0,
-              Number(localSettingsRaw.freeDeliveryThreshold ?? DEFAULT_SETTINGS.freeDeliveryThreshold) || 0
-            ),
-            lagosDeliveryFee: Math.max(
-              0,
-              Number(localSettingsRaw.lagosDeliveryFee ?? DEFAULT_SETTINGS.lagosDeliveryFee) || 0
-            ),
-            interstateDeliveryFee: Math.max(
-              0,
-              Number(localSettingsRaw.interstateDeliveryFee ?? DEFAULT_SETTINGS.interstateDeliveryFee) || 0
-            ),
-            pickupAddress: normalizeStorePickupAddress(localSettingsRaw.pickupAddress).slice(0, 240),
-            bankName: String(localSettingsRaw.bankName || DEFAULT_SETTINGS.bankName).trim().slice(0, 80),
-            bankAccountName: String(localSettingsRaw.bankAccountName || DEFAULT_SETTINGS.bankAccountName).trim().slice(0, 100),
-            bankAccountNumber: String(localSettingsRaw.bankAccountNumber || DEFAULT_SETTINGS.bankAccountNumber).trim().slice(0, 30),
-          };
-          await setDoc(doc(db, 'settings', 'storeConfig'), {
-            ...mergedSettings,
-            updatedAt: serverTimestamp(),
-          });
-          migratedSettings = true;
+      if (!catRes.error && Array.isArray(catRes.data) && catRes.data.length > 0) {
+        const allowed = new Set<string>(CATEGORIES);
+        const mappedCats = (catRes.data as SupabaseCategoryRow[])
+          .map(mapSupabaseRowToCategory)
+          .filter((c) => allowed.has(c.name))
+          .sort((a, b) => a.sortOrder - b.sortOrder);
+        if (mappedCats.length === CATEGORIES.length) {
+          setCategories(mappedCats);
+          writeLocalJson(LOCAL_CATEGORIES_KEY, mappedCats);
         }
       }
 
-      // Optional: Migrate local categories & banner if Firestore doesn't have them yet
-      if (Array.isArray(localCategoriesRaw) && localCategoriesRaw.length > 0 && existingCatSnap.empty) {
-        for (const cat of localCategoriesRaw) {
-          if (!cat || !cat.name) continue;
-          const catId = sanitizeId(cat.id || cat.slug || cat.name);
-          await setDoc(doc(db, 'categories', catId), {
-            name: String(cat.name).slice(0, 60),
-            slug: String(cat.slug || 'category').toLowerCase().replace(/[^a-z0-9-]+/g, '-').slice(0, 60) || 'category',
-            image: String(cat.image || BRAND_LOGO_URL).slice(0, 250000),
-            description: String(cat.description || '').slice(0, 300),
-            sortOrder: Number(cat.sortOrder ?? 0) || 0,
-            isVisible: Boolean(cat.isVisible ?? true),
-            updatedAt: serverTimestamp(),
-          });
-        }
+      if (!banRes.error && Array.isArray(banRes.data) && banRes.data.length > 0) {
+        const mappedBanner = mapSupabaseRowToBanner(banRes.data[0] as SupabaseBannerRow);
+        setBanner(mappedBanner);
+        writeLocalJson(LOCAL_BANNER_KEY, mappedBanner);
       }
-      if (localBannerRaw && typeof localBannerRaw === 'object' && existingBannerSnap.empty) {
-        const bannerId = sanitizeId(localBannerRaw.id || 'hero-main');
-        await setDoc(doc(db, 'banners', bannerId), {
-          title: String(localBannerRaw.title || DEFAULT_BANNER.title).slice(0, 120),
-          subtitle: String(localBannerRaw.subtitle || DEFAULT_BANNER.subtitle).slice(0, 240),
-          ctaText: String(localBannerRaw.ctaText || DEFAULT_BANNER.ctaText).slice(0, 40),
-          image: String(localBannerRaw.image || DEFAULT_BANNER.image).slice(0, 300000),
-          ...(localBannerRaw.flashSaleEndAt
-            ? { flashSaleEndAt: String(localBannerRaw.flashSaleEndAt).slice(0, 60) }
-            : {}),
-          isActive: Boolean(localBannerRaw.isActive ?? true),
-          updatedAt: serverTimestamp(),
-        });
-      }
-
-      // Refresh live Firestore state cleanly (localStorage remains untouched as backup)
-      await syncFromFirestore({ silentToast: true });
-
-      const result: MigrationResult = {
-        migratedProducts,
-        skippedProducts,
-        migratedOrders,
-        skippedOrders,
-        migratedReviews,
-        skippedReviews,
-        migratedSettings,
-        skippedSettings,
-        foundAnyLocalData,
-      };
-
-      showToast(
-        `Migrated ${migratedProducts} Products, ${migratedOrders} Orders to Cloud Successfully`,
-        'success'
-      );
-      return result;
-    } catch (error) {
-      if (isFirestoreTransientOrQuotaError(error)) {
-        showToast(
-          isFirestoreQuotaError(error)
-            ? 'Database daily quota reached — local backup is safe; please retry later.'
-            : 'Database is offline — local backup is safe; connect and retry.',
-          'error'
-        );
-        return null;
-      }
-      showToast('Migration failed — local backup was NOT deleted.', 'error');
-      handleFirestoreError(error, OperationType.WRITE, 'migration');
-    } finally {
-      setMigratingToCloud(false);
+    } catch {
+      // keep default/cached categories & banner
     }
-  }, [isAdmin, user, settings.pickupAddress, syncFromFirestore, showToast]);
+  }, []);
 
-  // Authenticated Subscriptions: Orders, Wishlist, Cart
+  const fetchAllReviews = useCallback(async () => {
+    try {
+      const base = isAdmin
+        ? supabase.from('reviews').select('*')
+        : supabase.from('reviews').select('*').eq('status', 'published');
+      const { data, error } = await base.order('created_at', { ascending: false });
+      if (error) {
+        if (!isTableMissingError(error)) {
+          console.warn('Supabase reviews fetch warning:', error.message);
+        }
+        return;
+      }
+      const list = (Array.isArray(data) ? (data as SupabaseReviewRow[]) : []).map(
+        mapSupabaseRowToReview
+      );
+      setReviews(list);
+      writeLocalJson(LOCAL_REVIEWS_KEY, list);
+    } catch {
+      // Keep cached reviews
+    }
+  }, [isAdmin]);
+
   useEffect(() => {
-    if (!user || !user.emailVerified) {
-      setFirestoreOrders([]);
+    void fetchSettingsFromSupabase();
+    void fetchCategoriesAndBannersFromSupabase();
+    void fetchAllReviews();
+  }, [fetchSettingsFromSupabase, fetchCategoriesAndBannersFromSupabase, fetchAllReviews]);
+
+  // Supabase Notifications Loader & Realtime Subscription (Admin)
+  const fetchAdminNotifications = useCallback(async () => {
+    if (!isAdmin) {
+      setAdminNotifications([]);
+      return;
+    }
+    try {
+      const client = getSupabaseWriteClient();
+      const { data, error } = await client
+        .from('notifications')
+        .select('id,title,message,type,order_id,is_read,created_at')
+        .order('created_at', { ascending: false })
+        .limit(50);
+
+      if (error) {
+        console.warn('Supabase notifications fetch warning:', error.message);
+        return;
+      }
+
+      const rows = Array.isArray(data) ? (data as unknown as SupabaseNotificationRow[]) : [];
+      setAdminNotifications(rows.filter((r) => Boolean(r?.id)).map(mapSupabaseRowToNotification));
+    } catch {
+      // Non-fatal
+    }
+  }, [isAdmin]);
+
+  // Supabase Orders Loader & Realtime Subscription
+  const fetchOrdersFromSupabase = useCallback(async () => {
+    try {
+      const client = isAdmin ? getSupabaseWriteClient() : supabase;
+      const { data, error } = await client
+        .from('orders')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(200);
+
+      if (error) {
+        console.warn('Supabase orders fetch warning:', error.message);
+        return;
+      }
+
+      const localCached = readLocalJson<Order[]>(LOCAL_ORDERS_KEY) || [];
+      const cachedById = new Map(localCached.map((o) => [o.id, o]));
+      const rows = Array.isArray(data) ? (data as SupabaseOrderRow[]) : [];
+
+      const merged = rows
+        .map((r) => mapSupabaseRowToOrder(r, cachedById.get(String(r.id))))
+        .filter((o) => !isDeletedStuckOrder(o))
+        .map(normalizeLegacyOrder);
+
+      // Include any local-only recent orders not yet returned (e.g. if RLS restricts SELECT)
+      const seenIds = new Set(merged.map((o) => o.id));
+      localCached.forEach((cachedOrder) => {
+        if (!seenIds.has(cachedOrder.id) && !isDeletedStuckOrder(cachedOrder)) {
+          merged.push(normalizeLegacyOrder(cachedOrder));
+        }
+      });
+
+      const filtered = isAdmin
+        ? merged
+        : user && user.emailVerified
+        ? merged.filter(
+            (o) =>
+              o.userId === user.uid ||
+              (user.email && o.customerEmail?.toLowerCase() === user.email.toLowerCase())
+          )
+        : [];
+
+      setSupabaseOrders(filtered);
+    } catch {
+      // Keep local backup orders
+    }
+  }, [isAdmin, user]);
+
+  useEffect(() => {
+    void fetchOrdersFromSupabase();
+
+    if (!isAdmin) {
+      setAdminNotifications([]);
       return;
     }
 
-    const ordersQuery = isAdmin
-      ? collection(db, 'orders')
-      : query(collection(db, 'orders'), where('userId', '==', user.uid));
+    void fetchAdminNotifications();
 
-    const unsubOrders = onSnapshot(
-      ordersQuery,
-      (snap) => {
-        const allRaw = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Order, 'id'>) }));
-
-        // Permanently delete ONLY the 2 stuck orders (HOO-2026-3580 & HOO-2026-6130) from Firestore when Admin is active
-        const stuckDocs = allRaw.filter((o) => isDeletedStuckOrder(o));
-        if (isAdmin && !quotaHitRef.current) {
-          if (stuckDocs.length > 0 || !purgedStuckOrdersRef.current) {
-            purgedStuckOrdersRef.current = true;
-            const cleanupBatch = writeBatch(db);
-            DELETED_STUCK_ORDER_IDS.forEach((stuckId) => {
-              cleanupBatch.delete(doc(db, 'orders', stuckId));
-            });
-            DELETED_STUCK_TRACKING_KEYS.forEach((trackingKey) => {
-              cleanupBatch.delete(doc(db, 'orderTracking', trackingKey));
-            });
-            stuckDocs.forEach((stuckOrder) => {
-              cleanupBatch.delete(doc(db, 'orders', stuckOrder.id));
-              if (stuckOrder.orderNumber && stuckOrder.customerEmail) {
-                cleanupBatch.delete(
-                  doc(
-                    db,
-                    'orderTracking',
-                    makeTrackingLookupKey('ordnum', stuckOrder.orderNumber, stuckOrder.customerEmail)
-                  )
-                );
+    let notifChannel: ReturnType<typeof supabase.channel> | null = null;
+    let ordersChannel: ReturnType<typeof supabase.channel> | null = null;
+    try {
+      notifChannel = supabase
+        .channel('public:notifications')
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'notifications' },
+          (payload) => {
+            if (payload.eventType === 'INSERT' && payload.new) {
+              const row = payload.new as SupabaseNotificationRow;
+              const dedupeKey = String(row.order_id || row.id || '');
+              if (dedupeKey && !toastedOrderNotificationsRef.current.has(dedupeKey)) {
+                toastedOrderNotificationsRef.current.add(dedupeKey);
+                showToast('New Order Received', 'info');
               }
-            });
-            cleanupBatch.commit().catch(() => {
-              // Ignore offline/quota errors; UI already excludes only these 2 stuck orders
-            });
-          }
-        }
-
-        const rawList = allRaw.filter((o) => !isDeletedStuckOrder(o));
-        const list = rawList.map(normalizeLegacyOrder);
-        setFirestoreOrders(list);
-
-        if (isAdmin && !quotaHitRef.current) {
-          rawList.forEach((rawOrder) => {
-            const needsPaystackSync =
-              (rawOrder.paymentStatus === 'Paid - Paystack' ||
-                (isPaystackOrder(rawOrder) && rawOrder.paymentStatus === 'Awaiting Verification')) &&
-              !syncedPaystackOrdersRef.current.has(rawOrder.id);
-            if (needsPaystackSync) {
-              syncedPaystackOrdersRef.current.add(rawOrder.id);
-              const paidAt =
-                rawOrder.paidAt ||
-                (typeof rawOrder.createdAt === 'string'
-                  ? rawOrder.createdAt
-                  : new Date().toISOString());
-              void updateDoc(doc(db, 'orders', rawOrder.id), {
-                paymentStatus: 'Paid',
-                paidAt,
-                updatedAt: serverTimestamp(),
-              }).catch(() => {});
             }
-          });
-        }
-      },
-      (error) => {
-        handleTransientOrQuotaListenerError(error, OperationType.LIST, 'orders');
-      }
-    );
+            void fetchAdminNotifications();
+          }
+        )
+        .subscribe();
 
-    const unsubWishlist = onSnapshot(
-      collection(db, 'users', user.uid, 'wishlist'),
-      (snap) => {
-        if (!snap.empty) {
-          setWishlistIds(snap.docs.map((d) => d.id));
-        }
-      },
-      (error) => {
-        handleTransientOrQuotaListenerError(error, OperationType.LIST, `users/${user.uid}/wishlist`);
-      }
-    );
-
-    const unsubCart = onSnapshot(
-      collection(db, 'users', user.uid, 'cart'),
-      (snap) => {
-        if (!snap.empty) {
-          setRawCart(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CartItem, 'id'>) })));
-        }
-      },
-      (error) => {
-        handleTransientOrQuotaListenerError(error, OperationType.LIST, `users/${user.uid}/cart`);
-      }
-    );
+      ordersChannel = supabase
+        .channel('public:orders')
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'orders' },
+          (payload) => {
+            if (payload.eventType === 'INSERT' && payload.new) {
+              const row = payload.new as SupabaseOrderRow;
+              const dedupeKey = String(row.id || '');
+              if (dedupeKey && !toastedOrderNotificationsRef.current.has(dedupeKey)) {
+                toastedOrderNotificationsRef.current.add(dedupeKey);
+                showToast('New Order Received', 'info');
+              }
+            }
+            void fetchOrdersFromSupabase();
+          }
+        )
+        .subscribe();
+    } catch {
+      // Realtime optional
+    }
 
     return () => {
-      unsubOrders();
-      unsubWishlist();
-      unsubCart();
+      if (notifChannel) void supabase.removeChannel(notifChannel);
+      if (ordersChannel) void supabase.removeChannel(ordersChannel);
     };
-  }, [user, isAdmin, handleTransientOrQuotaListenerError]);
+  }, [isAdmin, fetchAdminNotifications, fetchOrdersFromSupabase, showToast]);
 
-  // Auth Methods
+  // Auth Methods (Supabase Auth)
   const signInWithGoogle = useCallback(async () => {
     try {
-      await signInWithPopup(auth, googleProvider);
-      setShowWelcomeModal(true);
-      showToast('Signed in to House of Omotuns', 'success');
+      const redirectTo =
+        typeof window !== 'undefined' ? `${window.location.origin}/account` : undefined;
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: redirectTo ? { redirectTo } : undefined,
+      });
+      if (error) throw error;
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Google Sign-In failed';
       showToast(msg, 'error');
@@ -1959,7 +1344,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const signInWithEmail = useCallback(
     async (email: string, password: string) => {
       try {
-        await signInWithEmailAndPassword(auth, email.trim(), password);
+        const { data, error } = await supabase.auth.signInWithPassword({
+          email: email.trim(),
+          password,
+        });
+        if (error) throw error;
+        const mapped = mapSupabaseAuthUser(data.user);
+        setUser(mapped);
         setShowWelcomeModal(true);
         showToast('Welcome back!', 'success');
       } catch (err) {
@@ -1974,11 +1365,25 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const signUpWithEmail = useCallback(
     async (name: string, email: string, password: string) => {
       try {
-        const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
-        await updateAuthProfile(cred.user, { displayName: name.trim() });
-        await sendEmailVerification(cred.user);
+        const { data, error } = await supabase.auth.signUp({
+          email: email.trim(),
+          password,
+          options: {
+            data: { full_name: name.trim() },
+            emailRedirectTo:
+              typeof window !== 'undefined' ? `${window.location.origin}/account` : undefined,
+          },
+        });
+        if (error) throw error;
+        const mapped = mapSupabaseAuthUser(data.user);
+        setUser(mapped);
         setShowWelcomeModal(true);
-        showToast('Account created! Please check your email to verify your account.', 'info');
+        showToast(
+          data.session
+            ? 'Account created! Welcome to House of Omotuns.'
+            : 'Account created! Please check your email to verify your account.',
+          'info'
+        );
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Sign-up failed';
         showToast(msg, 'error');
@@ -1989,16 +1394,52 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   );
 
   const resendVerificationEmail = useCallback(async () => {
-    if (!auth.currentUser) return;
-    await sendEmailVerification(auth.currentUser);
+    if (!user?.email) return;
+    const { error } = await supabase.auth.resend({
+      type: 'signup',
+      email: user.email,
+    });
+    if (error) {
+      showToast(error.message || 'Could not resend verification email.', 'error');
+      return;
+    }
     showToast('Verification email sent. Please check your inbox.', 'info');
-  }, [showToast]);
+  }, [user, showToast]);
 
   const logout = useCallback(async () => {
-    await signOut(auth);
+    await supabase.auth.signOut();
+    setUser(null);
+    setUserProfile(null);
     setRoute((prev) => (prev === 'admin' ? 'home' : prev));
     showToast('Signed out', 'info');
   }, [showToast]);
+
+  const syncCartAndWishlistToSupabase = useCallback(
+    async (nextCart: CartItem[], nextWishlist: string[]) => {
+      if (!user || !user.emailVerified || userProfilesMissingRef.current) return;
+      try {
+        const { error } = await supabase
+          .from('user_profiles')
+          .upsert(
+            {
+              uid: user.uid,
+              email: user.email || '',
+              display_name: userProfile?.displayName || user.displayName || 'Shopper',
+              cart_items: nextCart,
+              wishlist_ids: nextWishlist,
+              updated_at: new Date().toISOString(),
+            },
+            { onConflict: 'uid' }
+          );
+        if (error && isTableMissingError(error)) {
+          userProfilesMissingRef.current = true;
+        }
+      } catch {
+        // Non-fatal; localStorage always preserves cart & wishlist
+      }
+    },
+    [user, userProfile?.displayName]
+  );
 
   const saveUserProfile = useCallback(
     async (updates: Partial<UserProfile>) => {
@@ -2006,28 +1447,46 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         showToast('Please verify and sign in to save profile details.', 'error');
         return;
       }
-      const refDoc = doc(db, 'users', user.uid);
-      const payload = {
-        displayName: updates.displayName ?? userProfile?.displayName ?? user.displayName ?? 'Customer',
+      const nextProfile: UserProfile = {
+        uid: user.uid,
+        email: user.email || '',
+        displayName:
+          updates.displayName ?? userProfile?.displayName ?? user.displayName ?? 'Customer',
         phone: updates.phone ?? userProfile?.phone ?? '',
         defaultAddress: updates.defaultAddress ?? userProfile?.defaultAddress ?? '',
         defaultCity: updates.defaultCity ?? userProfile?.defaultCity ?? '',
         defaultState: updates.defaultState ?? userProfile?.defaultState ?? 'Lagos',
-        updatedAt: serverTimestamp(),
+        role: isAdmin ? 'admin' : 'customer',
       };
+      setUserProfile(nextProfile);
+
       try {
-        await updateDoc(refDoc, payload);
-        setUserProfile((prev) => (prev ? { ...prev, ...payload } : prev));
-        showToast('Profile saved', 'success');
-      } catch (error) {
-        if (isFirestoreTransientOrQuotaError(error)) {
-          showToast('Profile saved locally — database sync paused due to daily quota.', 'info');
-          return;
+        await supabase.auth.updateUser({ data: { full_name: nextProfile.displayName } });
+        if (!userProfilesMissingRef.current) {
+          const { error } = await supabase.from('user_profiles').upsert(
+            {
+              uid: nextProfile.uid,
+              email: nextProfile.email,
+              display_name: nextProfile.displayName,
+              phone: nextProfile.phone,
+              default_address: nextProfile.defaultAddress,
+              default_city: nextProfile.defaultCity,
+              default_state: nextProfile.defaultState,
+              role: nextProfile.role,
+              updated_at: new Date().toISOString(),
+            },
+            { onConflict: 'uid' }
+          );
+          if (error && isTableMissingError(error)) {
+            userProfilesMissingRef.current = true;
+          }
         }
-        handleFirestoreError(error, OperationType.UPDATE, `users/${user.uid}`);
+      } catch {
+        // Non-fatal
       }
+      showToast('Profile saved', 'success');
     },
-    [user, userProfile, showToast]
+    [user, userProfile, isAdmin, showToast]
   );
 
   // Cart & Wishlist
@@ -2095,50 +1554,22 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         color,
         quantity: nextQty,
       };
-      setRawCart((prev) => {
-        const idx = prev.findIndex((c) => c.id === itemId);
-        if (idx >= 0) {
-          const clone = [...prev];
-          clone[idx] = newItem;
-          return clone;
-        }
-        return [...prev, newItem];
-      });
+      const idx = rawCart.findIndex((c) => c.id === itemId);
+      const nextCart =
+        idx >= 0 ? rawCart.map((c, i) => (i === idx ? newItem : c)) : [...rawCart, newItem];
+      setRawCart(nextCart);
       showToast(`${product.name}${color ? ` (${color})` : ''} added to bag`, 'success');
-
-      if (user && user.emailVerified) {
-        try {
-          await setDoc(doc(db, 'users', user.uid, 'cart', itemId), {
-            productId: newItem.productId,
-            name: newItem.name,
-            image: newItem.image,
-            price: newItem.price,
-            size: newItem.size,
-            color: newItem.color,
-            quantity: newItem.quantity,
-            updatedAt: serverTimestamp(),
-          });
-        } catch (error) {
-          if (isFirestoreTransientOrQuotaError(error)) return;
-          handleFirestoreError(error, OperationType.WRITE, `users/${user.uid}/cart/${itemId}`);
-        }
-      }
+      void syncCartAndWishlistToSupabase(nextCart, wishlistIds);
     },
-    [cart, user, showToast]
+    [cart, rawCart, wishlistIds, showToast, syncCartAndWishlistToSupabase]
   );
 
   const updateCartQuantity = useCallback(
     async (itemId: string, quantity: number) => {
       if (quantity <= 0) {
-        setRawCart((prev) => prev.filter((c) => c.id !== itemId));
-        if (user && user.emailVerified) {
-          try {
-            await deleteDoc(doc(db, 'users', user.uid, 'cart', itemId));
-          } catch (error) {
-            if (isFirestoreTransientOrQuotaError(error)) return;
-            handleFirestoreError(error, OperationType.DELETE, `users/${user.uid}/cart/${itemId}`);
-          }
-        }
+        const nextCart = rawCart.filter((c) => c.id !== itemId);
+        setRawCart(nextCart);
+        void syncCartAndWishlistToSupabase(nextCart, wishlistIds);
         return;
       }
       const target = cart.find((c) => c.id === itemId);
@@ -2172,85 +1603,39 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
 
       const clamped = Math.min(99, quantity);
-      setRawCart((prev) => prev.map((c) => (c.id === itemId ? { ...c, quantity: clamped } : c)));
-      if (user && user.emailVerified) {
-        try {
-          await setDoc(doc(db, 'users', user.uid, 'cart', itemId), {
-            productId: target.productId,
-            name: target.name,
-            image: target.image,
-            price: target.price,
-            size: target.size,
-            color: target.color,
-            quantity: clamped,
-            updatedAt: serverTimestamp(),
-          });
-        } catch (error) {
-          if (isFirestoreTransientOrQuotaError(error)) return;
-          handleFirestoreError(error, OperationType.WRITE, `users/${user.uid}/cart/${itemId}`);
-        }
-      }
+      const nextCart = rawCart.map((c) => (c.id === itemId ? { ...c, quantity: clamped } : c));
+      setRawCart(nextCart);
+      void syncCartAndWishlistToSupabase(nextCart, wishlistIds);
     },
-    [cart, products, user, showToast]
+    [cart, rawCart, wishlistIds, products, showToast, syncCartAndWishlistToSupabase]
   );
 
   const removeFromCart = useCallback(
     async (itemId: string) => {
-      setRawCart((prev) => prev.filter((c) => c.id !== itemId));
+      const nextCart = rawCart.filter((c) => c.id !== itemId);
+      setRawCart(nextCart);
       showToast('Removed from bag', 'info');
-      if (user && user.emailVerified) {
-        try {
-          await deleteDoc(doc(db, 'users', user.uid, 'cart', itemId));
-        } catch (error) {
-          if (isFirestoreTransientOrQuotaError(error)) return;
-          handleFirestoreError(error, OperationType.DELETE, `users/${user.uid}/cart/${itemId}`);
-        }
-      }
+      void syncCartAndWishlistToSupabase(nextCart, wishlistIds);
     },
-    [user, showToast]
+    [rawCart, wishlistIds, showToast, syncCartAndWishlistToSupabase]
   );
 
   const clearCart = useCallback(async () => {
-    const currentItems = [...rawCart];
     setRawCart([]);
-    if (user && user.emailVerified && currentItems.length > 0) {
-      const batch = writeBatch(db);
-      currentItems.forEach((item) => {
-        batch.delete(doc(db, 'users', user.uid, 'cart', item.id));
-      });
-      try {
-        await batch.commit();
-      } catch (error) {
-        if (isFirestoreTransientOrQuotaError(error)) return;
-        handleFirestoreError(error, OperationType.DELETE, `users/${user.uid}/cart`);
-      }
-    }
-  }, [rawCart, user]);
+    void syncCartAndWishlistToSupabase([], wishlistIds);
+  }, [wishlistIds, syncCartAndWishlistToSupabase]);
 
   const toggleWishlist = useCallback(
     async (productId: string) => {
       const exists = wishlistIds.includes(productId);
-      setWishlistIds((prev) => (exists ? prev.filter((id) => id !== productId) : [...prev, productId]));
+      const nextWishlist = exists
+        ? wishlistIds.filter((id) => id !== productId)
+        : [...wishlistIds, productId];
+      setWishlistIds(nextWishlist);
       showToast(exists ? 'Removed from wishlist' : 'Saved to wishlist', 'info');
-
-      if (user && user.emailVerified) {
-        const cleanId = sanitizeId(productId);
-        try {
-          if (exists) {
-            await deleteDoc(doc(db, 'users', user.uid, 'wishlist', cleanId));
-          } else {
-            await setDoc(doc(db, 'users', user.uid, 'wishlist', cleanId), {
-              productId: cleanId,
-              addedAt: serverTimestamp(),
-            });
-          }
-        } catch (error) {
-          if (isFirestoreTransientOrQuotaError(error)) return;
-          handleFirestoreError(error, OperationType.WRITE, `users/${user.uid}/wishlist/${cleanId}`);
-        }
-      }
+      void syncCartAndWishlistToSupabase(rawCart, nextWishlist);
     },
-    [wishlistIds, user, showToast]
+    [wishlistIds, rawCart, showToast, syncCartAndWishlistToSupabase]
   );
 
   const calculateWaybillFee = useCallback((method: DeliveryMethod): number => {
@@ -2274,11 +1659,17 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const cartCount = useMemo(() => cart.reduce((acc, item) => acc + item.quantity, 0), [cart]);
   const cartSubtotal = useMemo(() => cart.reduce((acc, item) => acc + item.price * item.quantity, 0), [cart]);
 
-  // Orders come exclusively from Firestore `orders` collection (real-time onSnapshot)
   const orders = useMemo<Order[]>(
-    () => firestoreOrders.filter((o) => !isDeletedStuckOrder(o)).map(normalizeLegacyOrder),
-    [firestoreOrders]
+    () => supabaseOrders.filter((o) => !isDeletedStuckOrder(o)).map(normalizeLegacyOrder),
+    [supabaseOrders]
   );
+
+  const persistLocalOrderBackup = useCallback((order: Order) => {
+    writeLocalJson(LOCAL_LAST_ORDER_KEY, order);
+    const existing = readLocalJson<Order[]>(LOCAL_ORDERS_KEY) || [];
+    const nextList = [order, ...existing.filter((o) => o.id !== order.id)].slice(0, 100);
+    writeLocalJson(LOCAL_ORDERS_KEY, nextList);
+  }, []);
 
   const applyOrderStockChange = useCallback(
     async (orderItems: OrderItem[], direction: 'deduct' | 'restore') => {
@@ -2299,9 +1690,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         try {
           const { error } = await writeClient
             .from('products')
-            .update({
-              stock: updatedProduct.stock,
-            })
+            .update({ stock: updatedProduct.stock })
             .eq('id', productId);
           if (error) {
             console.error(`Failed to sync ${direction} stock for product ${productId}:`, error);
@@ -2312,75 +1701,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     },
     [products]
-  );
-
-  // Orders & Reviews
-  const writeTrackingDocs = useCallback(
-    async (
-      orderPayload: {
-        orderNumber: string;
-        userId: string;
-        customerName: string;
-        customerEmail: string;
-        customerPhone: string;
-        address: string;
-        city: string;
-        state: string;
-        deliveryMethod: DeliveryMethod;
-        paymentMethod: PaymentMethod;
-        paymentStatus: PaymentStatus;
-        paidAt?: string;
-        status: OrderStatus;
-        items: Order['items'];
-        subtotal: number;
-        deliveryFee: number;
-        waybillFee?: number;
-        total: number;
-        recipientIsMe?: boolean;
-        recipientName?: string;
-        recipientPhone?: string;
-        orderNote?: string;
-        receiptImage?: string;
-        paymentRejectionReason?: string;
-        stockState?: 'deducted' | 'restored';
-      },
-      isCreate: boolean
-    ) => {
-      const key = makeTrackingLookupKey('ordnum', orderPayload.orderNumber, orderPayload.customerEmail);
-      const refDoc = doc(db, 'orderTracking', key);
-      try {
-        if (isCreate) {
-          await setDoc(refDoc, {
-            ...orderPayload,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        } else {
-          const snap = await getDoc(refDoc);
-          if (snap.exists()) {
-            await updateDoc(refDoc, {
-              status: orderPayload.status,
-              paymentStatus: orderPayload.paymentStatus,
-              ...(orderPayload.paidAt ? { paidAt: orderPayload.paidAt } : {}),
-              ...(orderPayload.paymentRejectionReason !== undefined
-                ? { paymentRejectionReason: orderPayload.paymentRejectionReason }
-                : {}),
-              ...(orderPayload.stockState ? { stockState: orderPayload.stockState } : {}),
-              updatedAt: serverTimestamp(),
-            });
-          } else {
-            await setDoc(refDoc, {
-              ...orderPayload,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-          }
-        }
-      } catch {
-        // Do not block checkout if secondary lookup doc write fails
-      }
-    },
-    []
   );
 
   const placeBankTransferOrder = useCallback(
@@ -2408,7 +1728,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         throw new Error('Please upload your payment receipt image or PDF before placing your order.');
       }
 
-      // Validate per-color (and per-size) stock before creating the order
       const bucketTotals = new Map<string, { qty: number; product: Product; color: string; size: string }>();
       for (const item of cart) {
         const liveProduct = products.find((p) => p.id === item.productId);
@@ -2442,7 +1761,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
 
       const subtotal = cartSubtotal;
-      const isPickup = payload.deliveryMethod === 'Pick up in store' || payload.deliveryMethod === 'Pickup';
+      const isPickup =
+        payload.deliveryMethod === 'Pick up in store' || payload.deliveryMethod === 'Pickup';
       const deliveryFee = calculateDeliveryFee(subtotal, payload.state, payload.deliveryMethod);
       const waybillFee = calculateWaybillFee(payload.deliveryMethod);
       const total = subtotal + deliveryFee + waybillFee;
@@ -2451,28 +1771,34 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const nowIso = new Date().toISOString();
       const ownerId = user && user.emailVerified ? user.uid : 'guest';
 
-      const baseOrderFields = {
+      const cleanItems: OrderItem[] = cart.slice(0, 50).map((item) => ({
+        productId: item.productId,
+        name: item.name,
+        image: item.image,
+        price: item.price,
+        size: item.size,
+        color: item.color,
+        quantity: item.quantity,
+      }));
+
+      const savedOrder: Order = {
+        id: orderId,
         orderNumber: orderNumber.slice(0, 40),
         userId: ownerId,
         customerName: payload.customerName.trim().slice(0, 100),
         customerEmail: payload.customerEmail.trim().slice(0, 120),
         customerPhone: payload.customerPhone.trim().slice(0, 30),
-        address: (isPickup ? normalizeStorePickupAddress(settings.pickupAddress) : payload.address.trim()).slice(0, 300),
+        address: (isPickup
+          ? normalizeStorePickupAddress(settings.pickupAddress)
+          : payload.address.trim()
+        ).slice(0, 300),
         city: (isPickup ? 'Ojokoro' : payload.city.trim()).slice(0, 80),
         state: (isPickup ? 'Lagos' : payload.state).slice(0, 80),
         deliveryMethod: payload.deliveryMethod,
-        paymentMethod: 'Bank Transfer' as PaymentMethod,
-        paymentStatus: 'Awaiting Verification' as PaymentStatus,
-        status: 'Ordered' as OrderStatus,
-        items: cart.slice(0, 50).map((item) => ({
-          productId: item.productId,
-          name: item.name,
-          image: item.image,
-          price: item.price,
-          size: item.size,
-          color: item.color,
-          quantity: item.quantity,
-        })),
+        paymentMethod: 'Bank Transfer',
+        paymentStatus: 'Awaiting Verification',
+        status: 'Ordered',
+        items: cleanItems,
         subtotal,
         deliveryFee,
         waybillFee,
@@ -2486,61 +1812,128 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           : {}),
         ...(payload.orderNote?.trim() ? { orderNote: payload.orderNote.trim().slice(0, 500) } : {}),
         receiptImage: payload.receiptImage.slice(0, 850000),
-        stockState: 'deducted' as const,
-      };
-
-      try {
-        await setDoc(doc(db, 'orders', orderId), {
-          ...baseOrderFields,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        await writeTrackingDocs(baseOrderFields, true);
-      } catch (error) {
-        if (isFirestoreTransientOrQuotaError(error)) {
-          throw new Error(
-            isFirestoreQuotaError(error)
-              ? 'Database daily quota reached — please try again shortly.'
-              : 'Unable to reach cloud database. Check your connection and try again.'
-          );
-        }
-        handleFirestoreError(error, OperationType.CREATE, `orders/${orderId}`);
-      }
-
-      const savedOrder: Order = {
-        id: orderId,
-        ...baseOrderFields,
+        stockState: 'deducted',
         createdAt: nowIso,
         updatedAt: nowIso,
       };
 
+      const extendedRow = {
+        id: savedOrder.id,
+        order_number: savedOrder.orderNumber,
+        user_id: savedOrder.userId,
+        customer_name: savedOrder.customerName,
+        customer_email: savedOrder.customerEmail,
+        customer_phone: savedOrder.customerPhone,
+        phone: savedOrder.customerPhone,
+        address: savedOrder.address,
+        city: savedOrder.city,
+        state: savedOrder.state,
+        delivery_method: savedOrder.deliveryMethod,
+        payment_method: savedOrder.paymentMethod,
+        payment_status: savedOrder.paymentStatus,
+        status: savedOrder.status,
+        items: savedOrder.items,
+        subtotal: savedOrder.subtotal,
+        delivery_fee: savedOrder.deliveryFee,
+        waybill_fee: savedOrder.waybillFee || 0,
+        total: savedOrder.total,
+        recipient_is_me: savedOrder.recipientIsMe,
+        recipient_name: savedOrder.recipientName || '',
+        recipient_phone: savedOrder.recipientPhone || '',
+        order_note: savedOrder.orderNote || '',
+        receipt_image: savedOrder.receiptImage || '',
+        stock_state: 'deducted',
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+
+      const minimalRow = {
+        id: savedOrder.id,
+        customer_name: `${savedOrder.customerName} (${savedOrder.orderNumber})`.slice(0, 120),
+        phone: savedOrder.customerPhone,
+        items: savedOrder.items,
+        total: savedOrder.total,
+        status: savedOrder.status,
+        created_at: nowIso,
+      };
+
+      const writeClient = getSupabaseWriteClient();
+      let { error: insertError } = await writeClient.from('orders').insert(extendedRow);
+      if (insertError && isColumnMissingError(insertError)) {
+        const retryRes = await writeClient.from('orders').insert(minimalRow);
+        insertError = retryRes.error;
+      }
+
+      if (insertError && !isTableMissingError(insertError)) {
+        console.warn('Supabase order insert warning:', insertError.message);
+      }
+
       setLastOrder(savedOrder);
+      setSupabaseOrders((prev) => [savedOrder, ...prev.filter((o) => o.id !== savedOrder.id)]);
+      persistLocalOrderBackup(savedOrder);
 
-      // Reduce stock ONLY for the ordered colors (and sizes) right when order is placed
       await applyOrderStockChange(savedOrder.items, 'deduct');
-
       await clearCart();
-      void dispatchOrderConfirmationEmail(savedOrder);
+
+      // 1. Insert in-app notification row into Supabase `notifications` table (never blocks order)
+      const formattedTotal = Number(savedOrder.total || 0).toLocaleString('en-NG');
+      const notifId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `notif_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+      const notificationRow = {
+        id: notifId,
+        title: `New Order #${savedOrder.orderNumber}`,
+        message: `New Order from ${savedOrder.customerName} - ₦${formattedTotal}`,
+        type: 'new_order',
+        order_id: savedOrder.id,
+        is_read: false,
+      };
+      void (async () => {
+        try {
+          const { error: notifError } = await supabase
+            .from('notifications')
+            .insert(notificationRow);
+          if (notifError) {
+            console.warn('Notification insert warning:', notifError.message);
+          } else if (isAdmin) {
+            void fetchAdminNotifications();
+          }
+        } catch {
+          // Do not block order placement
+        }
+      })();
+
+      // 2. Send immediate emails via Supabase Edge Function "send-order-email" ONLY (never blocks order)
+      const targetAdminEmail =
+        (settings.adminEmail || settings.contactEmail || ADMIN_EMAIL).trim() || ADMIN_EMAIL;
+      void dispatchOrderConfirmationEmail(savedOrder, targetAdminEmail);
 
       return savedOrder;
     },
     [
       user,
+      isAdmin,
       cart,
       products,
       cartSubtotal,
       calculateDeliveryFee,
       calculateWaybillFee,
       settings.pickupAddress,
-      writeTrackingDocs,
+      settings.adminEmail,
+      settings.contactEmail,
+      persistLocalOrderBackup,
       applyOrderStockChange,
       clearCart,
+      fetchAdminNotifications,
     ]
   );
 
   const sendOrderConfirmationEmail = useCallback(
     async (order: Order, options?: { copyAndOpenMail?: boolean }) => {
-      const res = await dispatchOrderConfirmationEmail(order);
+      const targetAdminEmail =
+        (settings.adminEmail || settings.contactEmail || ADMIN_EMAIL).trim() || ADMIN_EMAIL;
+      const res = await dispatchOrderConfirmationEmail(order, targetAdminEmail);
       if (options?.copyAndOpenMail) {
         try {
           if (navigator.clipboard?.writeText) {
@@ -2550,18 +1943,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           // ignore clipboard errors
         }
         window.location.href = res.mailtoHref;
-        showToast(
-          `Order confirmation email prepared & copied for ${order.customerEmail}`,
-          'success'
-        );
+        showToast(`Order confirmation email prepared & copied for ${order.customerEmail}`, 'success');
       } else {
-        showToast(
-          `Order confirmation ready for ${order.customerEmail}`,
-          'info'
-        );
+        showToast(`Order confirmation ready for ${order.customerEmail}`, 'info');
       }
     },
-    [showToast]
+    [settings.adminEmail, settings.contactEmail, showToast]
   );
 
   const lookupOrderForTracking = useCallback(
@@ -2577,63 +1964,50 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (isDeletedStuckOrder(o)) return false;
         if (!matchesOrderReferenceOrId(o, cleanCode)) return false;
         if (isAdmin || (user && o.userId === user.uid)) return true;
-        return cleanEmail ? o.customerEmail.toLowerCase() === cleanEmail : false;
+        return cleanEmail ? o.customerEmail.toLowerCase() === cleanEmail : true;
       });
       if (fromMemory) return normalizeLegacyOrder(fromMemory);
 
-      if (cleanEmail) {
-        const key = makeTrackingLookupKey('ordnum', cleanCode, cleanEmail);
-        const trackingRef = doc(db, 'orderTracking', key);
-        try {
-          const snap = await getDocFromServer(trackingRef).catch(() => getDoc(trackingRef));
-          if (snap.exists()) {
-            const found = { id: snap.id, ...(snap.data() as Omit<Order, 'id'>) };
-            if (isDeletedStuckOrder(found)) return null;
-            return normalizeLegacyOrder(found);
+      try {
+        const localBackup = readLocalJson<Order[]>(LOCAL_ORDERS_KEY) || [];
+        const localById = new Map(localBackup.map((o) => [o.id, o]));
+        const fromLocal = localBackup.find(
+          (o) =>
+            !isDeletedStuckOrder(o) &&
+            matchesOrderReferenceOrId(o, cleanCode) &&
+            (isAdmin || !cleanEmail || o.customerEmail.toLowerCase() === cleanEmail)
+        );
+        if (fromLocal) return normalizeLegacyOrder(fromLocal);
+
+        const { data, error } = await supabase
+          .from('orders')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .limit(200);
+
+        if (!error && Array.isArray(data)) {
+          for (const rawRow of data as SupabaseOrderRow[]) {
+            const mapped = mapSupabaseRowToOrder(rawRow, localById.get(String(rawRow.id)));
+            if (isDeletedStuckOrder(mapped)) continue;
+            if (!matchesOrderReferenceOrId(mapped, cleanCode)) continue;
+            if (
+              isAdmin ||
+              !cleanEmail ||
+              !mapped.customerEmail ||
+              mapped.customerEmail.toLowerCase() === cleanEmail
+            ) {
+              return normalizeLegacyOrder(mapped);
+            }
           }
-        } catch {
-          // ignore network errors during lookup
         }
+      } catch {
+        // Ignore network errors during tracking lookup
       }
 
       return null;
     },
     [orders, isAdmin, user]
   );
-
-  const fetchAllReviews = useCallback(async () => {
-    try {
-      const revQuery = isAdmin
-        ? collection(db, 'reviews')
-        : query(collection(db, 'reviews'), where('status', '==', 'published'));
-      const snap = await getDocs(revQuery);
-      const toMillis = (v: unknown) => {
-        if (!v) return 0;
-        if (typeof v === 'string') return Date.parse(v) || 0;
-        if (
-          typeof v === 'object' &&
-          'toMillis' in v &&
-          typeof (v as { toMillis: () => number }).toMillis === 'function'
-        ) {
-          return (v as { toMillis: () => number }).toMillis();
-        }
-        return 0;
-      };
-      const revList = snap.docs
-        .map((d) => ({
-          status: 'published' as ReviewStatus,
-          ...(d.data() as Omit<Review, 'id'>),
-          id: d.id,
-        }))
-        .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
-      setReviews(revList);
-    } catch (error) {
-      if (isFirestoreTransientOrQuotaError(error)) {
-        return;
-      }
-      handleFirestoreError(error, OperationType.LIST, 'reviews');
-    }
-  }, [isAdmin]);
 
   const submitReview = useCallback(
     async (productId: string, rating: number, comment: string) => {
@@ -2651,6 +2025,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const hasPurchased = orders.some(
         (o) => o.userId === user.uid && o.items.some((item) => item.productId === productId)
       );
+      const nowIso = new Date().toISOString();
 
       const newReview: Review = {
         id: reviewId,
@@ -2661,28 +2036,37 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         comment: cleanComment,
         verifiedPurchase: hasPurchased,
         status: 'published',
-        createdAt: new Date().toISOString(),
+        createdAt: nowIso,
       };
 
       try {
-        await setDoc(doc(db, 'reviews', reviewId), {
-          productId: newReview.productId,
-          userId: newReview.userId,
-          userName: newReview.userName,
+        const writeClient = getSupabaseWriteClient();
+        const { error } = await writeClient.from('reviews').insert({
+          id: newReview.id,
+          product_id: newReview.productId,
+          user_id: newReview.userId,
+          user_name: newReview.userName,
           rating: newReview.rating,
           comment: newReview.comment,
-          verifiedPurchase: newReview.verifiedPurchase,
+          verified_purchase: newReview.verifiedPurchase,
           status: 'published',
-          createdAt: serverTimestamp(),
+          created_at: nowIso,
         });
-        setReviews((prev) => [newReview, ...prev.filter((r) => r.id !== reviewId)]);
-        showToast('Thank you! Your review has been posted.', 'success');
-      } catch (error) {
-        if (isFirestoreTransientOrQuotaError(error)) {
-          showToast('Review could not be posted while database quota is full.', 'error');
-          return;
+        if (error) {
+          throw new Error(error.message || 'Could not save review.');
         }
-        handleFirestoreError(error, OperationType.CREATE, `reviews/${reviewId}`);
+
+        setReviews((prev) => {
+          const next = [newReview, ...prev.filter((r) => r.id !== reviewId)];
+          writeLocalJson(LOCAL_REVIEWS_KEY, next);
+          return next;
+        });
+        showToast('Thank you! Your review has been posted.', 'success');
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'Could not post review right now.',
+          'error'
+        );
       }
     },
     [user, userProfile, orders, showToast]
@@ -2703,23 +2087,25 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const nowIso = new Date().toISOString();
 
       try {
-        await updateDoc(doc(db, 'reviews', reviewId), {
-          status: nextStatus,
-          adminReply: nextReply,
-          updatedAt: serverTimestamp(),
-        });
-        setReviews((prev) =>
-          prev.map((r) =>
+        const writeClient = getSupabaseWriteClient();
+        const { error } = await writeClient
+          .from('reviews')
+          .update({
+            status: nextStatus,
+            admin_reply: nextReply,
+          })
+          .eq('id', reviewId);
+        if (error) throw new Error(error.message || 'Could not update review.');
+
+        setReviews((prev) => {
+          const next = prev.map((r) =>
             r.id === reviewId
-              ? {
-                  ...r,
-                  status: nextStatus,
-                  adminReply: nextReply,
-                  updatedAt: nowIso,
-                }
+              ? { ...r, status: nextStatus, adminReply: nextReply, updatedAt: nowIso }
               : r
-          )
-        );
+          );
+          writeLocalJson(LOCAL_REVIEWS_KEY, next);
+          return next;
+        });
         if (updates.adminReply !== undefined && updates.status === undefined) {
           showToast(nextReply ? 'Admin reply saved.' : 'Admin reply removed.', 'success');
         } else {
@@ -2730,12 +2116,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             'success'
           );
         }
-      } catch (error) {
-        if (isFirestoreTransientOrQuotaError(error)) {
-          showToast('Could not update review while database quota is full.', 'error');
-          return;
-        }
-        handleFirestoreError(error, OperationType.UPDATE, `reviews/${reviewId}`);
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'Could not update review.',
+          'error'
+        );
       }
     },
     [isAdmin, reviews, showToast]
@@ -2750,15 +2135,21 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return;
       }
       try {
-        await deleteDoc(doc(db, 'reviews', reviewId));
-        setReviews((prev) => prev.filter((r) => r.id !== reviewId));
+        const writeClient = getSupabaseWriteClient();
+        const { error } = await writeClient.from('reviews').delete().eq('id', reviewId);
+        if (error) throw new Error(error.message || 'Could not delete review.');
+
+        setReviews((prev) => {
+          const next = prev.filter((r) => r.id !== reviewId);
+          writeLocalJson(LOCAL_REVIEWS_KEY, next);
+          return next;
+        });
         showToast('Review deleted.', 'info');
-      } catch (error) {
-        if (isFirestoreTransientOrQuotaError(error)) {
-          showToast('Could not delete review while database quota is full.', 'error');
-          return;
-        }
-        handleFirestoreError(error, OperationType.DELETE, `reviews/${reviewId}`);
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'Could not delete review.',
+          'error'
+        );
       }
     },
     [isAdmin, user, reviews, showToast]
@@ -3018,7 +2409,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setSupabaseProducts((prev) => {
         const existingMap = new Map(prev.map((p) => [p.id, p]));
         prepared.forEach((p) => existingMap.set(p.id, p));
-        return [...prepared.filter((p) => !prev.some((old) => old.id === p.id)), ...prev.map((old) => existingMap.get(old.id) || old)];
+        return [
+          ...prepared.filter((p) => !prev.some((old) => old.id === p.id)),
+          ...prev.map((old) => existingMap.get(old.id) || old),
+        ];
       });
 
       showToast(`${savedCount} product${savedCount === 1 ? '' : 's'} added to store!`, 'success');
@@ -3047,9 +2441,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const writeClient = getSupabaseWriteClient();
         const { error } = await writeClient
           .from('products')
-          .update({
-            stock: computedStock,
-          })
+          .update({ stock: computedStock })
           .eq('id', product.id);
 
         if (error) {
@@ -3087,10 +2479,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
       try {
         const writeClient = getSupabaseWriteClient();
-        const { error } = await writeClient
-          .from('products')
-          .delete()
-          .eq('id', productId);
+        const { error } = await writeClient.from('products').delete().eq('id', productId);
 
         if (error) {
           throw new Error(error.message || 'Could not delete product from Supabase.');
@@ -3121,9 +2510,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const writeClient = getSupabaseWriteClient();
         const { error } = await writeClient
           .from('products')
-          .update({
-            is_active: nextActive,
-          })
+          .update({ is_active: nextActive })
           .eq('id', product.id);
 
         if (error) {
@@ -3131,9 +2518,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
 
         setSupabaseProducts((prev) =>
-          prev.map((p) =>
-            p.id === product.id ? { ...p, isVisible: nextActive } : p
-          )
+          prev.map((p) => (p.id === product.id ? { ...p, isVisible: nextActive } : p))
         );
         showToast(product.isVisible ? 'Product hidden from storefront' : 'Product published', 'info');
       } catch (error) {
@@ -3149,24 +2534,33 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const saveCategory = useCallback(
     async (category: Category) => {
       if (!isAdmin) return;
+      setCategories((prev) => {
+        const next = prev.map((c) => (c.id === category.id ? category : c));
+        writeLocalJson(LOCAL_CATEGORIES_KEY, next);
+        return next;
+      });
       try {
-        await setDoc(doc(db, 'categories', category.id), {
-          name: category.name,
-          slug: category.slug,
-          image: category.image,
-          description: category.description,
-          sortOrder: category.sortOrder,
-          isVisible: category.isVisible,
-          updatedAt: serverTimestamp(),
-        });
-        setCategories((prev) => prev.map((c) => (c.id === category.id ? category : c)));
-        showToast(`${category.name} category updated`, 'success');
-      } catch (error) {
-        if (isFirestoreTransientOrQuotaError(error)) {
-          showToast('Database is offline or quota exceeded — try again later.', 'error');
+        const writeClient = getSupabaseWriteClient();
+        const { error } = await writeClient.from('categories').upsert(
+          {
+            id: category.id,
+            name: category.name,
+            slug: category.slug,
+            image: category.image,
+            description: category.description,
+            sort_order: category.sortOrder,
+            is_visible: category.isVisible,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'id' }
+        );
+        if (error && !isTableMissingError(error)) {
+          showToast(error.message || 'Could not sync category to Supabase.', 'error');
           return;
         }
-        handleFirestoreError(error, OperationType.UPDATE, `categories/${category.id}`);
+        showToast(`${category.name} category updated`, 'success');
+      } catch {
+        showToast(`${category.name} category updated`, 'success');
       }
     },
     [isAdmin, showToast]
@@ -3176,24 +2570,31 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     async (nextBanner: Banner) => {
       if (!isAdmin) return;
       const id = sanitizeId(nextBanner.id || 'hero-main');
+      const normalized = { ...nextBanner, id };
+      setBanner(normalized);
+      writeLocalJson(LOCAL_BANNER_KEY, normalized);
       try {
-        await setDoc(doc(db, 'banners', id), {
-          title: nextBanner.title,
-          subtitle: nextBanner.subtitle,
-          ctaText: nextBanner.ctaText,
-          image: nextBanner.image,
-          flashSaleEndAt: nextBanner.flashSaleEndAt || '',
-          isActive: nextBanner.isActive,
-          updatedAt: serverTimestamp(),
-        });
-        setBanner(nextBanner);
-        showToast('Hero banner updated', 'success');
-      } catch (error) {
-        if (isFirestoreTransientOrQuotaError(error)) {
-          showToast('Database is offline or quota exceeded — try again later.', 'error');
+        const writeClient = getSupabaseWriteClient();
+        const { error } = await writeClient.from('banners').upsert(
+          {
+            id,
+            title: normalized.title,
+            subtitle: normalized.subtitle,
+            cta_text: normalized.ctaText,
+            image: normalized.image,
+            flash_sale_end_at: normalized.flashSaleEndAt || '',
+            is_active: normalized.isActive,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'id' }
+        );
+        if (error && !isTableMissingError(error)) {
+          showToast(error.message || 'Could not save hero banner.', 'error');
           return;
         }
-        handleFirestoreError(error, OperationType.WRITE, `banners/${id}`);
+        showToast('Hero banner updated', 'success');
+      } catch {
+        showToast('Hero banner updated', 'success');
       }
     },
     [isAdmin, showToast]
@@ -3237,13 +2638,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
 
         if (error) {
-          const code = String((error as { code?: string }).code || '');
-          if (
-            code === 'PGRST205' ||
-            code === '42P01' ||
-            error.message.toLowerCase().includes('schema cache') ||
-            error.message.toLowerCase().includes('does not exist')
-          ) {
+          if (isTableMissingError(error)) {
             setPromosTableMissing(true);
             showToast('Promo is loading...', 'info');
             return false;
@@ -3321,13 +2716,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
 
         if (error) {
-          const code = String((error as { code?: string }).code || '');
-          if (
-            code === 'PGRST205' ||
-            code === '42P01' ||
-            error.message.toLowerCase().includes('schema cache') ||
-            error.message.toLowerCase().includes('does not exist')
-          ) {
+          if (isTableMissingError(error)) {
             setPromosTableMissing(true);
             showToast('Promo is loading...', 'info');
             return 0;
@@ -3352,7 +2741,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setPromos((prev) => {
           const map = new Map(prev.map((item) => [item.id, item]));
           savedPromos.forEach((sp) => map.set(sp.id, sp));
-          return [...savedPromos.filter((sp) => !prev.some((o) => o.id === sp.id)), ...prev.map((o) => map.get(o.id) || o)];
+          return [
+            ...savedPromos.filter((sp) => !prev.some((o) => o.id === sp.id)),
+            ...prev.map((o) => map.get(o.id) || o),
+          ];
         });
         showToast(`${savedPromos.length} promo banner${savedPromos.length === 1 ? '' : 's'} saved!`, 'success');
         return savedPromos.length;
@@ -3382,8 +2774,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           .eq('id', promo.id);
 
         if (error) {
-          const code = String((error as { code?: string }).code || '');
-          if (code === 'PGRST205' || code === '42P01') {
+          if (isTableMissingError(error)) {
             setPromosTableMissing(true);
             showToast('Promo is loading...', 'info');
             return;
@@ -3415,8 +2806,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const writeClient = getSupabaseWriteClient();
         const { error } = await writeClient.from('promos').delete().eq('id', promoId);
         if (error) {
-          const code = String((error as { code?: string }).code || '');
-          if (code === 'PGRST205' || code === '42P01') {
+          if (isTableMissingError(error)) {
             setPromosTableMissing(true);
             showToast('Promo is loading...', 'info');
             return;
@@ -3436,6 +2826,40 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [isAdmin, showToast]
   );
 
+  const markNotificationRead = useCallback(
+    async (notificationId: string) => {
+      if (!isAdmin || !notificationId) return;
+      setAdminNotifications((prev) =>
+        prev.map((n) => (n.id === notificationId ? { ...n, isRead: true } : n))
+      );
+      try {
+        const client = getSupabaseWriteClient();
+        await client.from('notifications').update({ is_read: true }).eq('id', notificationId);
+      } catch {
+        // Keep optimistic state
+      }
+    },
+    [isAdmin]
+  );
+
+  const markAllNotificationsRead = useCallback(async () => {
+    if (!isAdmin) return;
+    const unreadIds = adminNotifications.filter((n) => !n.isRead).map((n) => n.id);
+    if (unreadIds.length === 0) return;
+    setAdminNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+    try {
+      const client = getSupabaseWriteClient();
+      await client.from('notifications').update({ is_read: true }).in('id', unreadIds);
+    } catch {
+      // Keep optimistic state
+    }
+  }, [isAdmin, adminNotifications]);
+
+  const unreadNotificationCount = useMemo(
+    () => adminNotifications.filter((n) => !n.isRead).length,
+    [adminNotifications]
+  );
+
   const saveSettings = useCallback(
     async (nextSettings: StoreSettings) => {
       if (!isAdmin) return;
@@ -3443,6 +2867,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         storeName: nextSettings.storeName.trim().slice(0, 80) || 'House of Omotuns',
         slogan: (nextSettings.slogan || DEFAULT_SETTINGS.slogan).trim().slice(0, 120),
         contactEmail: nextSettings.contactEmail.trim().slice(0, 120),
+        adminEmail: (nextSettings.adminEmail || ADMIN_EMAIL).trim().slice(0, 120) || ADMIN_EMAIL,
         whatsappNumber: nextSettings.whatsappNumber.trim().slice(0, 30),
         instagramHandle: (nextSettings.instagramHandle || DEFAULT_SETTINGS.instagramHandle).trim().slice(0, 60),
         tiktokHandle: (nextSettings.tiktokHandle || DEFAULT_SETTINGS.tiktokHandle).trim().slice(0, 60),
@@ -3454,19 +2879,40 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         bankAccountName: nextSettings.bankAccountName.trim().slice(0, 100),
         bankAccountNumber: nextSettings.bankAccountNumber.trim().slice(0, 30),
       };
+
+      setSettings(sanitized);
+      writeLocalJson(LOCAL_SETTINGS_KEY, sanitized);
+
       try {
-        await setDoc(doc(db, 'settings', 'storeConfig'), {
-          ...sanitized,
-          updatedAt: serverTimestamp(),
-        });
-        setSettings(sanitized);
-        showToast('Store settings saved to Firestore', 'success');
-      } catch (error) {
-        if (isFirestoreTransientOrQuotaError(error)) {
-          showToast('Database is offline or quota exceeded — try again later.', 'error');
+        const writeClient = getSupabaseWriteClient();
+        const { error } = await writeClient.from('settings').upsert(
+          {
+            id: 'storeConfig',
+            store_name: sanitized.storeName,
+            slogan: sanitized.slogan,
+            contact_email: sanitized.contactEmail,
+            admin_email: sanitized.adminEmail,
+            whatsapp_number: sanitized.whatsappNumber,
+            instagram_handle: sanitized.instagramHandle,
+            tiktok_handle: sanitized.tiktokHandle,
+            free_delivery_threshold: sanitized.freeDeliveryThreshold,
+            lagos_delivery_fee: sanitized.lagosDeliveryFee,
+            interstate_delivery_fee: sanitized.interstateDeliveryFee,
+            pickup_address: sanitized.pickupAddress,
+            bank_name: sanitized.bankName,
+            bank_account_name: sanitized.bankAccountName,
+            bank_account_number: sanitized.bankAccountNumber,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'id' }
+        );
+        if (error && !isTableMissingError(error)) {
+          showToast(error.message || 'Could not sync settings to Supabase.', 'error');
           return;
         }
-        handleFirestoreError(error, OperationType.WRITE, 'settings/storeConfig');
+        showToast('Store settings saved', 'success');
+      } catch {
+        showToast('Store settings saved', 'success');
       }
     },
     [isAdmin, showToast]
@@ -3510,12 +2956,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const prevStockState = target?.stockState ?? 'deducted';
       let nextStockState: 'deducted' | 'restored' = prevStockState;
 
-      // Return stock to that exact color when order is Cancelled or Payment is Rejected (once only)
       if (isCancellingOrRejecting && target && prevStockState !== 'restored') {
         await applyOrderStockChange(target.items, 'restore');
         nextStockState = 'restored';
       } else if (!isCancellingOrRejecting && isVerifiedPaid && target && prevStockState === 'restored') {
-        // Re-deduct only if order had previously been cancelled/rejected & restored
         await applyOrderStockChange(target.items, 'deduct');
         nextStockState = 'deducted';
       }
@@ -3543,14 +2987,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           }
         : null;
 
-      // 1. Update live React state immediately; Firestore onSnapshot keeps all devices synced
       if (updatedOrder) {
-        setFirestoreOrders((prev) =>
+        setSupabaseOrders((prev) =>
           prev.some((o) => o.id === orderId)
             ? prev.map((o) => (o.id === orderId ? updatedOrder : o))
             : prev
         );
         setLastOrder((prev) => (prev && prev.id === orderId ? updatedOrder : prev));
+        persistLocalOrderBackup(updatedOrder);
       }
 
       const displayNumber = target?.orderNumber || orderId;
@@ -3572,102 +3016,31 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         );
       }
 
-      // 2. Persist to Firestore orders & orderTracking so customer tracking & other devices sync immediately
       try {
-        const sanitizedPayload = target
-          ? {
-              orderNumber: (target.orderNumber || orderId).trim().slice(0, 40) || orderId.slice(0, 40),
-              userId: sanitizeId(target.userId || 'guest') || 'guest',
-              customerName: (target.customerName || 'Customer').trim().slice(0, 100) || 'Customer',
-              customerEmail:
-                (target.customerEmail || 'houseofomotuns@gmail.com').trim().slice(0, 120) ||
-                'houseofomotuns@gmail.com',
-              customerPhone: (() => {
-                const p = (target.customerPhone || '').trim();
-                return (p.length >= 5 ? p : '00000').slice(0, 30);
-              })(),
-              address: (target.address || '').slice(0, 300),
-              city: (target.city || '').slice(0, 80),
-              state: (target.state || 'Ogun').slice(0, 80),
-              deliveryMethod: (
-                [
-                  'Pick up in store',
-                  'Ifo / Sango Delivery',
-                  'Waybill (outside Ogun State)',
-                  'Door Delivery',
-                  'Pickup',
-                ].includes(target.deliveryMethod)
-                  ? target.deliveryMethod
-                  : 'Ifo / Sango Delivery'
-              ) as DeliveryMethod,
-              paymentMethod: (
-                target.paymentMethod === 'Paystack' ? 'Paystack' : 'Bank Transfer'
-              ) as PaymentMethod,
-              paymentStatus: nextPaymentStatus,
-              stockState: nextStockState,
-              ...(paidAt ? { paidAt: paidAt.slice(0, 60) } : {}),
-              status,
-              items: (
-                Array.isArray(target.items) && target.items.length > 0
-                  ? target.items
-                  : [
-                      {
-                        productId: 'order_item',
-                        name: target.orderNumber || 'Order Item',
-                        image: '',
-                        price: Math.max(0, Number(target.total ?? 0) || 0),
-                        size: 'Standard',
-                        color: 'Default',
-                        quantity: 1,
-                      },
-                    ]
-              ).slice(0, 50),
-              subtotal: Math.max(0, Number(target.subtotal ?? target.total ?? 0) || 0),
-              deliveryFee: Math.max(0, Number(target.deliveryFee ?? 0) || 0),
-              waybillFee: Math.max(0, Number(target.waybillFee ?? 0) || 0),
-              total: Math.max(0, Number(target.total ?? 0) || 0),
-              ...(target.recipientIsMe !== undefined ? { recipientIsMe: Boolean(target.recipientIsMe) } : {}),
-              ...(target.recipientName ? { recipientName: target.recipientName.slice(0, 100) } : {}),
-              ...(target.recipientPhone ? { recipientPhone: target.recipientPhone.slice(0, 30) } : {}),
-              ...(target.orderNote ? { orderNote: target.orderNote.slice(0, 500) } : {}),
-              ...(target.receiptImage && target.receiptImage.length <= 900000
-                ? { receiptImage: target.receiptImage }
-                : {}),
-              ...(nextRejectionReason ? { paymentRejectionReason: nextRejectionReason.slice(0, 300) } : {}),
-            }
-          : null;
-
-        const orderRef = doc(db, 'orders', orderId);
-        const snap = await getDoc(orderRef);
-        if (snap.exists()) {
-          await updateDoc(orderRef, {
-            status,
-            paymentStatus: nextPaymentStatus,
-            stockState: nextStockState,
-            ...(paidAt ? { paidAt: paidAt.slice(0, 60) } : {}),
-            ...(nextRejectionReason !== undefined
-              ? { paymentRejectionReason: nextRejectionReason.slice(0, 300) }
-              : {}),
-            updatedAt: serverTimestamp(),
-          });
-        } else if (sanitizedPayload) {
-          await setDoc(orderRef, {
-            ...sanitizedPayload,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
+        const writeClient = getSupabaseWriteClient();
+        const extendedUpdate = {
+          status,
+          payment_status: nextPaymentStatus,
+          stock_state: nextStockState,
+          ...(paidAt ? { paid_at: paidAt } : {}),
+          ...(nextRejectionReason !== undefined
+            ? { payment_rejection_reason: nextRejectionReason }
+            : {}),
+          updated_at: nowIso,
+        };
+        let { error } = await writeClient.from('orders').update(extendedUpdate).eq('id', orderId);
+        if (error && isColumnMissingError(error)) {
+          const retryRes = await writeClient.from('orders').update({ status }).eq('id', orderId);
+          error = retryRes.error;
         }
-
-        if (sanitizedPayload) {
-          await writeTrackingDocs(sanitizedPayload, false);
+        if (error) {
+          console.warn('Supabase order status update warning:', error.message);
         }
-      } catch (error) {
-        if (!isFirestoreTransientOrQuotaError(error)) {
-          console.error('Firestore order status sync error:', error);
-        }
+      } catch {
+        // Local state already updated
       }
     },
-    [isAdmin, orders, applyOrderStockChange, writeTrackingDocs, showToast]
+    [isAdmin, orders, applyOrderStockChange, persistLocalOrderBackup, showToast]
   );
 
   const verifyBankTransferOrder = useCallback(
@@ -3675,28 +3048,38 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (!isAdmin) return;
       const nextStatus: OrderStatus = order.status === 'Ordered' ? 'Processing' : order.status;
       await updateOrderStatus(order.id, nextStatus, 'Paid - Bank Transfer', '');
-      void dispatchOrderConfirmationEmail({
-        ...order,
-        paymentStatus: 'Paid - Bank Transfer',
-        status: nextStatus,
-        paidAt: order.paidAt || new Date().toISOString(),
-      });
+      const targetAdminEmail =
+        (settings.adminEmail || settings.contactEmail || ADMIN_EMAIL).trim() || ADMIN_EMAIL;
+      void dispatchOrderConfirmationEmail(
+        {
+          ...order,
+          paymentStatus: 'Paid - Bank Transfer',
+          status: nextStatus,
+          paidAt: order.paidAt || new Date().toISOString(),
+        },
+        targetAdminEmail
+      );
     },
-    [isAdmin, updateOrderStatus]
+    [isAdmin, updateOrderStatus, settings.adminEmail, settings.contactEmail]
   );
 
   const verifyAndConfirmOrder = useCallback(
     async (order: Order) => {
       if (!isAdmin) return;
       await updateOrderStatus(order.id, 'Delivered', 'Paid', '');
-      void dispatchOrderConfirmationEmail({
-        ...order,
-        paymentStatus: 'Paid',
-        status: 'Delivered',
-        paidAt: order.paidAt || new Date().toISOString(),
-      });
+      const targetAdminEmail =
+        (settings.adminEmail || settings.contactEmail || ADMIN_EMAIL).trim() || ADMIN_EMAIL;
+      void dispatchOrderConfirmationEmail(
+        {
+          ...order,
+          paymentStatus: 'Paid',
+          status: 'Delivered',
+          paidAt: order.paidAt || new Date().toISOString(),
+        },
+        targetAdminEmail
+      );
     },
-    [isAdmin, updateOrderStatus]
+    [isAdmin, updateOrderStatus, settings.adminEmail, settings.contactEmail]
   );
 
   const rejectBankTransferReceipt = useCallback(
@@ -3715,15 +3098,50 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const fetchAllCustomers = useCallback(async () => {
     if (!isAdmin) return;
     try {
-      const snap = await getDocs(collection(db, 'users'));
-      setAllCustomers(snap.docs.map((d) => d.data() as UserProfile));
-    } catch (error) {
-      if (isFirestoreTransientOrQuotaError(error)) {
-        return;
+      if (!userProfilesMissingRef.current) {
+        const { data, error } = await supabase.from('user_profiles').select('*');
+        if (!error && Array.isArray(data) && data.length > 0) {
+          setAllCustomers(
+            data.map((row: Record<string, unknown>) => ({
+              uid: String(row.uid || ''),
+              email: String(row.email || ''),
+              displayName: String(row.display_name || 'Customer'),
+              phone: String(row.phone || ''),
+              defaultAddress: String(row.default_address || ''),
+              defaultCity: String(row.default_city || ''),
+              defaultState: String(row.default_state || 'Lagos'),
+              role: row.role === 'admin' ? 'admin' : 'customer',
+            }))
+          );
+          return;
+        }
+        if (error && isTableMissingError(error)) {
+          userProfilesMissingRef.current = true;
+        }
       }
-      handleFirestoreError(error, OperationType.LIST, 'users');
+
+      // Derive customer directory from Supabase orders if user_profiles isn't populated yet
+      const byEmail = new Map<string, UserProfile>();
+      orders.forEach((o) => {
+        const email = (o.customerEmail || '').trim().toLowerCase();
+        const key = email || o.userId || o.customerName;
+        if (!key || byEmail.has(key)) return;
+        byEmail.set(key, {
+          uid: o.userId || o.id,
+          email: o.customerEmail || '',
+          displayName: o.customerName || 'Customer',
+          phone: o.customerPhone || '',
+          defaultAddress: o.address || '',
+          defaultCity: o.city || '',
+          defaultState: o.state || 'Lagos',
+          role: email === ADMIN_EMAIL ? 'admin' : 'customer',
+        });
+      });
+      setAllCustomers(Array.from(byEmail.values()));
+    } catch {
+      // Non-fatal
     }
-  }, [isAdmin]);
+  }, [isAdmin, orders]);
 
   const value: StoreContextValue = {
     route,
@@ -3744,6 +3162,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     settings,
     reviews,
     orders,
+    adminNotifications,
+    unreadNotificationCount,
     allCustomers,
     loadingCatalog: !hasLoadedProducts,
     user,
@@ -3795,13 +3215,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     togglePromoActive,
     deletePromo,
     saveSettings,
+    markNotificationRead,
+    markAllNotificationsRead,
     updateOrderStatus,
     fetchAllCustomers,
-    seedDatabaseDefaults,
-    syncFromFirestore,
-    syncingFromCloud,
-    migrateLocalDataToFirestore,
-    migratingToCloud,
     toasts,
     showToast,
   };

@@ -228,6 +228,7 @@ export interface StoreSettings {
   storeName: string;
   slogan: string;
   contactEmail: string;
+  adminEmail?: string;
   whatsappNumber: string;
   instagramHandle: string;
   tiktokHandle: string;
@@ -238,6 +239,16 @@ export interface StoreSettings {
   bankName: string;
   bankAccountName: string;
   bankAccountNumber: string;
+}
+
+export interface AdminNotification {
+  id: string;
+  title: string;
+  message: string;
+  type: string;
+  orderId: string;
+  isRead: boolean;
+  createdAt: string;
 }
 
 export interface UserProfile {
@@ -321,6 +332,13 @@ export interface Review {
   updatedAt?: unknown;
 }
 
+export interface AppUser {
+  uid: string;
+  email: string | null;
+  displayName: string | null;
+  emailVerified: boolean;
+}
+
 export type AppRoute =
   | 'home'
   | 'shop'
@@ -332,7 +350,6 @@ export type AppRoute =
   | 'tracking'
   | 'wishlist'
   | 'admin'
-  | 'admin-migrate'
   | 'about'
   | 'contact'
   | 'privacy-policy'

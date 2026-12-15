@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ArrowRight,
   BarChart3,
+  Bell,
   Camera,
   CheckCircle2,
   Download,
@@ -42,9 +43,10 @@ import {
   compressImageToDataUrl,
   uploadProductImage,
   uploadProductVideo,
-} from '../lib/firebase';
+} from '../lib/media';
 import {
   ADMIN_EMAIL,
+  AdminNotification,
   BRAND_LOGO_URL,
   Banner,
   CATEGORIES,
@@ -223,6 +225,10 @@ export const AdminDashboardView: React.FC = () => {
     promos,
     promosTableMissing,
     settings,
+    adminNotifications,
+    unreadNotificationCount,
+    markNotificationRead,
+    markAllNotificationsRead,
     allCustomers,
     fetchAllCustomers,
     fetchAllReviews,
@@ -324,6 +330,8 @@ export const AdminDashboardView: React.FC = () => {
   const [savingBulkProducts, setSavingBulkProducts] = useState(false);
 
   const [settingsDraft, setSettingsDraft] = useState<StoreSettings>(settings);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const notifDropdownRef = useRef<HTMLDivElement>(null);
   const [editingCat, setEditingCat] = useState<Category | null>(null);
 
   const [reviewSearch, setReviewSearch] = useState('');
@@ -341,6 +349,17 @@ export const AdminDashboardView: React.FC = () => {
   useEffect(() => {
     setSettingsDraft(settings);
   }, [settings]);
+
+  useEffect(() => {
+    if (!notifOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (notifDropdownRef.current && !notifDropdownRef.current.contains(e.target as Node)) {
+        setNotifOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [notifOpen]);
 
   useEffect(() => {
     if (isAdmin && tab === 'customers') {
@@ -1219,6 +1238,102 @@ export const AdminDashboardView: React.FC = () => {
             </div>
             {isAdmin && (
               <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
+                <div className="relative" ref={notifDropdownRef}>
+                  <button
+                    type="button"
+                    onClick={() => setNotifOpen((prev) => !prev)}
+                    aria-label={`Order notifications (${unreadNotificationCount} unread)`}
+                    className="relative min-h-[44px] min-w-[44px] px-3 rounded-xl bg-white border border-pink-200 text-[#0A0A0A] hover:border-[#D4AF37] hover:bg-[#FFF1F2] inline-flex items-center justify-center transition-colors cursor-pointer"
+                  >
+                    <Bell className="w-5 h-5" />
+                    {unreadNotificationCount > 0 && (
+                      <span className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1 rounded-full bg-rose-600 text-white text-[11px] font-bold flex items-center justify-center tabular-nums shadow-sm">
+                        {unreadNotificationCount > 99 ? '99+' : unreadNotificationCount}
+                      </span>
+                    )}
+                  </button>
+
+                  {notifOpen && (
+                    <div className="absolute left-0 sm:left-auto sm:right-0 mt-2 w-[calc(100vw-2rem)] sm:w-96 max-w-sm rounded-2xl bg-white border border-pink-200 shadow-2xl z-50 overflow-hidden">
+                      <div className="flex items-center justify-between gap-2 px-4 py-3 bg-[#FFF1F2]/70 border-b border-pink-100">
+                        <div>
+                          <p className="text-xs font-bold text-[#0A0A0A]">Order Notifications</p>
+                          <p className="text-[11px] text-zinc-500">
+                            {unreadNotificationCount > 0
+                              ? `${unreadNotificationCount} unread`
+                              : 'All caught up'}
+                          </p>
+                        </div>
+                        {unreadNotificationCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => void markAllNotificationsRead()}
+                            className="text-[11px] font-semibold text-[#EC4899] hover:text-[#9A7210] cursor-pointer"
+                          >
+                            Mark all read
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="max-h-80 overflow-y-auto divide-y divide-pink-50">
+                        {adminNotifications.length === 0 ? (
+                          <div className="p-5 text-center text-xs text-zinc-500">
+                            No order notifications yet. New orders will appear here automatically.
+                          </div>
+                        ) : (
+                          adminNotifications.map((notif: AdminNotification) => (
+                            <button
+                              key={notif.id}
+                              type="button"
+                              onClick={() => {
+                                void markNotificationRead(notif.id);
+                                setNotifOpen(false);
+                                setTab('orders');
+                                const matchedOrder = orders.find(
+                                  (o) =>
+                                    o.id === notif.orderId ||
+                                    o.orderNumber === notif.orderId ||
+                                    (notif.title && notif.title.includes(o.orderNumber))
+                                );
+                                if (matchedOrder) {
+                                  setInspectOrder(matchedOrder);
+                                } else if (notif.orderId) {
+                                  setOrderSearch(notif.orderId);
+                                }
+                              }}
+                              className={`w-full text-left px-4 py-3 flex items-start gap-3 transition-colors cursor-pointer ${
+                                notif.isRead
+                                  ? 'bg-white hover:bg-zinc-50'
+                                  : 'bg-rose-50/70 hover:bg-rose-100/70'
+                              }`}
+                            >
+                              <span
+                                className={`mt-1.5 w-2 h-2 rounded-full shrink-0 ${
+                                  notif.isRead ? 'bg-zinc-300' : 'bg-rose-600'
+                                }`}
+                              />
+                              <div className="min-w-0 flex-1">
+                                <p
+                                  className={`text-xs leading-snug ${
+                                    notif.isRead
+                                      ? 'font-medium text-zinc-700'
+                                      : 'font-bold text-[#0A0A0A]'
+                                  }`}
+                                >
+                                  {notif.message || notif.title}
+                                </p>
+                                <p className="text-[11px] text-zinc-400 mt-1">
+                                  {formatDateTime(notif.createdAt)}
+                                </p>
+                              </div>
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
                 <button
                   type="button"
                   onClick={openBulkProductsModal}
@@ -3465,6 +3580,29 @@ export const AdminDashboardView: React.FC = () => {
               onChange={(e) => setSettingsDraft({ ...settingsDraft, pickupAddress: e.target.value })}
               className="w-full min-h-[48px] px-3.5 rounded-xl border border-pink-200 text-base sm:text-sm"
             />
+          </div>
+
+          <div className="pt-3 border-t border-pink-100 space-y-3">
+            <h3 className="text-sm font-semibold text-zinc-900">Order Email Notifications</h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
+              <div>
+                <label className="block text-xs font-medium text-zinc-700 mb-1">Admin Email</label>
+                <input
+                  type="email"
+                  value={settingsDraft.adminEmail ?? ADMIN_EMAIL}
+                  onChange={(e) =>
+                    setSettingsDraft({ ...settingsDraft, adminEmail: e.target.value })
+                  }
+                  placeholder={ADMIN_EMAIL}
+                  className="w-full min-h-[48px] px-3.5 rounded-xl border border-pink-200 text-base sm:text-sm"
+                />
+              </div>
+              <div className="rounded-xl bg-rose-50/70 border border-pink-100 px-3.5 py-2.5 text-xs text-zinc-600 leading-relaxed">
+                Customer and Admin order emails are sent via the{' '}
+                <strong className="text-zinc-900">send-order-email</strong> Supabase Edge Function using{' '}
+                <span className="font-mono font-semibold text-zinc-800">RESEND_API_KEY</span> stored in Supabase Edge Function Secrets.
+              </div>
+            </div>
           </div>
 
           <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-3">

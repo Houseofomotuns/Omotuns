@@ -23,7 +23,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { compressReceiptImage } from '../lib/firebase';
+import { compressReceiptImage } from '../lib/media';
 import { BRAND_LOGO_URL, DeliveryMethod, NIGERIAN_STATES } from '../types';
 import { formatNaira } from '../utils/format';
 import { buildOrderConfirmationEmail } from '../utils/orderEmail';

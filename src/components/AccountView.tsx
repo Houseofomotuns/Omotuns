@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { doc, onSnapshot } from 'firebase/firestore';
 import {
   AlertCircle,
   ArrowLeft,
@@ -24,10 +23,9 @@ import { useStore } from '../context/StoreContext';
 import {
   STORE_ADDRESS,
   isDeletedStuckOrder,
-  makeTrackingLookupKey,
   matchesOrderReferenceOrId,
 } from '../data/seedData';
-import { db } from '../lib/firebase';
+import { supabase } from '../lib/supabase';
 import { BRAND_LOGO_URL, NIGERIAN_STATES, Order, OrderStatus } from '../types';
 import { formatDateTime, formatNaira } from '../utils/format';
 import { ProductCard } from './ProductCard';
@@ -390,67 +388,43 @@ export const AccountView: React.FC<{ initialTab?: 'orders' | 'tracking' | 'wishl
     return null;
   }, [sortedOrders, lookedUpOrder, trackedQuery]);
 
-  // Real-time customer tracking listener: reflects Admin status/payment changes immediately (even when logged out)
+  // Real-time customer tracking listener via Supabase Realtime
   useEffect(() => {
     if (tab !== 'tracking' || !trackedOrder) return;
-    const emailForKey = (trackedOrder.customerEmail || trackingEmail || '').trim().toLowerCase();
-    const unsubs: Array<() => void> = [];
+    const emailForLookup = (trackedOrder.customerEmail || trackingEmail || '').trim().toLowerCase();
+    let channel: ReturnType<typeof supabase.channel> | null = null;
 
-    if (emailForKey && trackedOrder.orderNumber) {
-      const key = makeTrackingLookupKey('ordnum', trackedOrder.orderNumber, emailForKey);
-      const unsub = onSnapshot(
-        doc(db, 'orderTracking', key),
-        (snap) => {
-          if (snap.exists()) {
-            const data = snap.data() as Omit<Order, 'id'>;
-            const normalizedPaymentStatus =
-              (data.paymentStatus === 'Paid - Paystack' || data.paymentMethod === 'Paystack') &&
-              data.paymentStatus !== 'Payment Rejected'
-                ? 'Paid'
-                : data.paymentStatus;
-            setLookedUpOrder((prev) => ({
-              ...(prev || trackedOrder),
-              ...data,
-              paymentStatus: normalizedPaymentStatus,
-              id: prev?.id || trackedOrder.id,
-            }));
+    try {
+      channel = supabase
+        .channel(`public:order-track-${trackedOrder.id}`)
+        .on(
+          'postgres_changes',
+          {
+            event: 'UPDATE',
+            schema: 'public',
+            table: 'orders',
+            filter: `id=eq.${trackedOrder.id}`,
+          },
+          () => {
+            void lookupOrderForTracking(
+              trackedOrder.orderNumber || trackedOrder.id,
+              emailForLookup
+            ).then((fresh) => {
+              if (fresh) setLookedUpOrder(fresh);
+            });
           }
-        },
-        () => {
-          // Silently ignore listener edge cases
-        }
-      );
-      unsubs.push(unsub);
-    }
-
-    if (user && trackedOrder.id) {
-      const unsubOrder = onSnapshot(
-        doc(db, 'orders', trackedOrder.id),
-        (snap) => {
-          if (snap.exists()) {
-            const data = snap.data() as Omit<Order, 'id'>;
-            const normalizedPaymentStatus =
-              (data.paymentStatus === 'Paid - Paystack' || data.paymentMethod === 'Paystack') &&
-              data.paymentStatus !== 'Payment Rejected'
-                ? 'Paid'
-                : data.paymentStatus;
-            const updated: Order = {
-              id: snap.id,
-              ...data,
-              paymentStatus: normalizedPaymentStatus,
-            };
-            setLookedUpOrder(updated);
-          }
-        },
-        () => {}
-      );
-      unsubs.push(unsubOrder);
+        )
+        .subscribe();
+    } catch {
+      // Realtime optional
     }
 
     return () => {
-      unsubs.forEach((u) => u());
+      if (channel) {
+        void supabase.removeChannel(channel);
+      }
     };
-  }, [tab, trackedOrder?.id, trackedOrder?.orderNumber, trackedOrder?.customerEmail, trackingEmail, user]);
+  }, [tab, trackedOrder?.id, trackedOrder?.orderNumber, trackedOrder?.customerEmail, trackingEmail, lookupOrderForTracking]);
 
   const wishlistProducts = products.filter((p) => wishlistIds.includes(p.id));
 
@@ -466,13 +440,7 @@ export const AccountView: React.FC<{ initialTab?: 'orders' | 'tracking' | 'wishl
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Authentication error';
-      if (msg.includes('operation-not-allowed')) {
-        setAuthError(
-          'Email/Password login is not enabled in Firebase Console yet. Enable it under Firebase Console > Authentication > Sign-in method, or use Google Sign-In above.'
-        );
-      } else {
-        setAuthError(msg);
-      }
+      setAuthError(msg);
     } finally {
       setSubmittingAuth(false);
     }

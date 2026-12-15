@@ -1,4 +1,4 @@
--- Run this SQL in your Supabase SQL Editor before tapping "MIGRATE ALL FROM FIRESTORE TO SUPABASE"
+-- Run this SQL in your Supabase SQL Editor to create the products table
 
 CREATE TABLE IF NOT EXISTS public.products (
   id TEXT PRIMARY KEY,

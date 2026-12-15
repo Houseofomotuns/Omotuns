@@ -447,7 +447,7 @@ export const PrivacyPolicyPage: React.FC = () => {
             5. Data Retention, Security &amp; Your Rights
           </h2>
           <p>
-            Order records and customer profiles are stored securely on Google Firebase Cloud Firestore with encrypted HTTPS connections and strict role-based access rules so only you and authorized House of Omotuns store administrators can view your order history.
+            Order records and customer profiles are stored securely on Supabase with encrypted HTTPS connections and strict role-based access rules so only you and authorized House of Omotuns store administrators can view your order history.
           </p>
           <p>
             Under applicable data protection principles (including the Nigeria Data Protection Act), you have the right to request access to the personal data we hold about you, ask us to correct inaccurate details, withdraw consent, or request deletion of your account data (subject to statutory order record retention). Children under 13 should not submit personal information without parent or guardian supervision.
@@ -511,7 +511,7 @@ export const CookiePolicyPage: React.FC = () => {
           </h2>
           <ul className="list-disc pl-5 space-y-2 text-sm">
             <li>
-              <strong>Essential Storefront Cookies &amp; Storage:</strong> Required for core shopping features such as remembering items in your shopping bag, saving wishlist picks, maintaining Firebase authentication sessions, and remembering your current route.
+              <strong>Essential Storefront Cookies &amp; Storage:</strong> Required for core shopping features such as remembering items in your shopping bag, saving wishlist picks, maintaining Supabase authentication sessions, and remembering your current route.
             </li>
             <li>
               <strong>Performance &amp; Preference Storage:</strong> Helps ensure fast page transitions, offline PWA readiness, and smooth mobile responsiveness.

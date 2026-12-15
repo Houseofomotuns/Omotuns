@@ -31,6 +31,7 @@ export const DEFAULT_SETTINGS: StoreSettings = {
   storeName: 'House of Omotuns',
   slogan: 'Shop Smart... Live Stylish...',
   contactEmail: 'houseofomotuns@gmail.com',
+  adminEmail: 'houseofomotuns@gmail.com',
   whatsappNumber: '+2348026664757',
   instagramHandle: '@houseofomotunss',
   tiktokHandle: '@Houseofomotuns',
