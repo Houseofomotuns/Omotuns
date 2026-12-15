@@ -25,7 +25,11 @@ import {
   isDeletedStuckOrder,
   matchesOrderReferenceOrId,
 } from '../data/seedData';
-import { supabase } from '../lib/supabase';
+import {
+  IS_SUPABASE_CONFIG_VALID,
+  SUPABASE_CONFIG_ERROR_MESSAGE,
+  supabase,
+} from '../lib/supabase';
 import { BRAND_LOGO_URL, NIGERIAN_STATES, Order, OrderStatus } from '../types';
 import { formatDateTime, formatNaira } from '../utils/format';
 import { ProductCard } from './ProductCard';
@@ -430,6 +434,11 @@ export const AccountView: React.FC<{ initialTab?: 'orders' | 'tracking' | 'wishl
 
   const handleEmailAuth = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!IS_SUPABASE_CONFIG_VALID) {
+      console.error(`${SUPABASE_CONFIG_ERROR_MESSAGE}: VITE_SUPABASE_ANON_KEY is empty or invalid.`);
+      setAuthError(SUPABASE_CONFIG_ERROR_MESSAGE);
+      return;
+    }
     setAuthError('');
     setSubmittingAuth(true);
     try {
@@ -439,8 +448,13 @@ export const AccountView: React.FC<{ initialTab?: 'orders' | 'tracking' | 'wishl
         await signInWithEmail(email, password);
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Authentication error';
-      setAuthError(msg);
+      const rawMsg = err instanceof Error ? err.message : 'Authentication error';
+      if (/invalid api key/i.test(rawMsg)) {
+        console.error(`${SUPABASE_CONFIG_ERROR_MESSAGE}: ${rawMsg}`);
+        setAuthError(SUPABASE_CONFIG_ERROR_MESSAGE);
+      } else {
+        setAuthError(rawMsg);
+      }
     } finally {
       setSubmittingAuth(false);
     }
@@ -1250,9 +1264,28 @@ export const AccountView: React.FC<{ initialTab?: 'orders' | 'tracking' | 'wishl
             </p>
           </div>
 
+          {!IS_SUPABASE_CONFIG_VALID && (
+            <div className="mb-4 rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs font-medium text-rose-700 flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{SUPABASE_CONFIG_ERROR_MESSAGE}</span>
+            </div>
+          )}
+
           <button
             type="button"
-            onClick={() => void signInWithGoogle()}
+            onClick={() => {
+              if (!IS_SUPABASE_CONFIG_VALID) {
+                console.error(
+                  `${SUPABASE_CONFIG_ERROR_MESSAGE}: VITE_SUPABASE_ANON_KEY is empty or invalid.`
+                );
+                setAuthError(SUPABASE_CONFIG_ERROR_MESSAGE);
+                return;
+              }
+              void signInWithGoogle().catch((err) => {
+                const rawMsg = err instanceof Error ? err.message : 'Google Sign-In failed';
+                setAuthError(/invalid api key/i.test(rawMsg) ? SUPABASE_CONFIG_ERROR_MESSAGE : rawMsg);
+              });
+            }}
             className="w-full h-12 rounded-xl bg-zinc-950 text-white text-sm font-semibold hover:bg-pink-600 transition-colors flex items-center justify-center gap-2 cursor-pointer"
           >
             <span>Continue with Google</span>

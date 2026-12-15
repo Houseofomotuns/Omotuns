@@ -1,6 +1,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { User as SupabaseAuthUser } from '@supabase/supabase-js';
 import {
+  IS_SUPABASE_CONFIG_VALID,
+  SUPABASE_CONFIG_ERROR_MESSAGE,
   SupabaseBannerRow,
   SupabaseCategoryRow,
   SupabaseNotificationRow,
@@ -1325,7 +1327,23 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [isAdmin, fetchAdminNotifications, fetchOrdersFromSupabase, showToast]);
 
   // Auth Methods (Supabase Auth)
+  const formatAuthErrorMessage = useCallback((err: unknown, fallback: string): string => {
+    const raw = err instanceof Error ? err.message : fallback;
+    if (/invalid api key/i.test(raw)) {
+      console.error(
+        `${SUPABASE_CONFIG_ERROR_MESSAGE}: Supabase Auth rejected VITE_SUPABASE_ANON_KEY.`
+      );
+      return SUPABASE_CONFIG_ERROR_MESSAGE;
+    }
+    return raw || fallback;
+  }, []);
+
   const signInWithGoogle = useCallback(async () => {
+    if (!IS_SUPABASE_CONFIG_VALID) {
+      console.error(`${SUPABASE_CONFIG_ERROR_MESSAGE}: Invalid or missing VITE_SUPABASE_ANON_KEY.`);
+      showToast(SUPABASE_CONFIG_ERROR_MESSAGE, 'error');
+      throw new Error(SUPABASE_CONFIG_ERROR_MESSAGE);
+    }
     try {
       const redirectTo =
         typeof window !== 'undefined' ? `${window.location.origin}/account` : undefined;
@@ -1335,14 +1353,19 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       });
       if (error) throw error;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Google Sign-In failed';
+      const msg = formatAuthErrorMessage(err, 'Google Sign-In failed');
       showToast(msg, 'error');
-      throw err;
+      throw new Error(msg);
     }
-  }, [showToast]);
+  }, [formatAuthErrorMessage, showToast]);
 
   const signInWithEmail = useCallback(
     async (email: string, password: string) => {
+      if (!IS_SUPABASE_CONFIG_VALID) {
+        console.error(`${SUPABASE_CONFIG_ERROR_MESSAGE}: Invalid or missing VITE_SUPABASE_ANON_KEY.`);
+        showToast(SUPABASE_CONFIG_ERROR_MESSAGE, 'error');
+        throw new Error(SUPABASE_CONFIG_ERROR_MESSAGE);
+      }
       try {
         const { data, error } = await supabase.auth.signInWithPassword({
           email: email.trim(),
@@ -1354,16 +1377,21 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setShowWelcomeModal(true);
         showToast('Welcome back!', 'success');
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Email sign-in failed';
+        const msg = formatAuthErrorMessage(err, 'Email sign-in failed');
         showToast(msg, 'error');
-        throw err;
+        throw new Error(msg);
       }
     },
-    [showToast]
+    [formatAuthErrorMessage, showToast]
   );
 
   const signUpWithEmail = useCallback(
     async (name: string, email: string, password: string) => {
+      if (!IS_SUPABASE_CONFIG_VALID) {
+        console.error(`${SUPABASE_CONFIG_ERROR_MESSAGE}: Invalid or missing VITE_SUPABASE_ANON_KEY.`);
+        showToast(SUPABASE_CONFIG_ERROR_MESSAGE, 'error');
+        throw new Error(SUPABASE_CONFIG_ERROR_MESSAGE);
+      }
       try {
         const { data, error } = await supabase.auth.signUp({
           email: email.trim(),
@@ -1385,26 +1413,31 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           'info'
         );
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Sign-up failed';
+        const msg = formatAuthErrorMessage(err, 'Sign-up failed');
         showToast(msg, 'error');
-        throw err;
+        throw new Error(msg);
       }
     },
-    [showToast]
+    [formatAuthErrorMessage, showToast]
   );
 
   const resendVerificationEmail = useCallback(async () => {
     if (!user?.email) return;
+    if (!IS_SUPABASE_CONFIG_VALID) {
+      console.error(`${SUPABASE_CONFIG_ERROR_MESSAGE}: Invalid or missing VITE_SUPABASE_ANON_KEY.`);
+      showToast(SUPABASE_CONFIG_ERROR_MESSAGE, 'error');
+      return;
+    }
     const { error } = await supabase.auth.resend({
       type: 'signup',
       email: user.email,
     });
     if (error) {
-      showToast(error.message || 'Could not resend verification email.', 'error');
+      showToast(formatAuthErrorMessage(error, 'Could not resend verification email.'), 'error');
       return;
     }
     showToast('Verification email sent. Please check your inbox.', 'info');
-  }, [user, showToast]);
+  }, [user, formatAuthErrorMessage, showToast]);
 
   const logout = useCallback(async () => {
     await supabase.auth.signOut();

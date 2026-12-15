@@ -29,19 +29,18 @@ export const SUPABASE_URL = (
   .trim()
   .replace(/\/+$/, '');
 
-const rawAnonKey = (
-  env.VITE_SUPABASE_LEGACY_ANON_KEY ||
-  env.VITE_SUPABASE_ANON_KEY ||
-  ''
-).trim();
+export const SUPABASE_CONFIG_ERROR_MESSAGE = 'Site config error - contact admin';
 
-// Edge Functions require the legacy JWT-based anon key (eyJ...), never sb_publishable_*
-export const SUPABASE_ANON_KEY = rawAnonKey.startsWith('sb_publishable_') ? '' : rawAnonKey;
-export const HAS_LEGACY_JWT_ANON_KEY = SUPABASE_ANON_KEY.split('.').length === 3;
+const rawAnonKey = (env.VITE_SUPABASE_ANON_KEY || '').trim();
+export const IS_SUPABASE_CONFIG_VALID =
+  rawAnonKey.length > 0 && !rawAnonKey.startsWith('sb_') && rawAnonKey.startsWith('eyJ');
 
-if (rawAnonKey.startsWith('sb_publishable_') && typeof console !== 'undefined') {
-  console.warn(
-    'Supabase key starting with sb_publishable_ is ignored; set VITE_SUPABASE_ANON_KEY to your legacy JWT-based anon key.'
+export const SUPABASE_ANON_KEY = IS_SUPABASE_CONFIG_VALID ? rawAnonKey : '';
+export const HAS_LEGACY_JWT_ANON_KEY = IS_SUPABASE_CONFIG_VALID;
+
+if (!IS_SUPABASE_CONFIG_VALID && typeof console !== 'undefined') {
+  console.error(
+    `${SUPABASE_CONFIG_ERROR_MESSAGE}: VITE_SUPABASE_ANON_KEY must be a legacy JWT anon key starting with eyJ... (not empty or sb_*)`
   );
 }
 
@@ -73,7 +72,8 @@ export function getSupabaseWriteClient(): SupabaseClient {
     const customKey = localStorage.getItem(SUPABASE_CUSTOM_KEY_STORAGE)?.trim();
     if (
       customKey &&
-      !customKey.startsWith('sb_publishable_') &&
+      !customKey.startsWith('sb_') &&
+      customKey.startsWith('eyJ') &&
       customKey !== SUPABASE_ANON_KEY
     ) {
       return createSupabaseClientWithConfig(SUPABASE_URL, customKey, false);
