@@ -13,6 +13,40 @@ export function getOrderTrackingUrl(order: Pick<Order, 'orderNumber' | 'customer
   return `${origin}/?track=${encodeURIComponent(order.orderNumber)}&email=${encodeURIComponent(order.customerEmail)}`;
 }
 
+function formatLagosOrderDate(rawDate?: unknown): string {
+  const parsed =
+    typeof rawDate === 'string' || typeof rawDate === 'number'
+      ? new Date(rawDate)
+      : rawDate instanceof Date
+      ? rawDate
+      : new Date();
+  const date = Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Africa/Lagos',
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(date);
+    const get = (type: string) => parts.find((p) => p.type === type)?.value || '';
+    const day = get('day');
+    const month = get('month');
+    const year = get('year');
+    const rawHour = get('hour');
+    const hour = rawHour === '24' ? '00' : rawHour;
+    const minute = get('minute');
+    if (day && month && year && hour && minute) {
+      return `${day} ${month} ${year}, ${hour}:${minute}`;
+    }
+  } catch {
+    // ignore Intl errors
+  }
+  return date.toISOString();
+}
+
 export function buildOrderConfirmationEmail(order: Order): {
   subject: string;
   body: string;
@@ -20,59 +54,51 @@ export function buildOrderConfirmationEmail(order: Order): {
   mailtoHref: string;
 } {
   const trackingUrl = getOrderTrackingUrl(order);
-  const itemsLines = order.items
-    .map(
-      (item, idx) =>
-        `${idx + 1}. ${item.name} (${item.size} / ${item.color}) x${item.quantity} — ${formatNaira(
-          item.price * item.quantity
-        )}`
-    )
-    .join('\n');
+  const orderNumber = order.orderNumber || order.id || 'Not provided';
+  const formattedDateTime = formatLagosOrderDate(order.createdAt);
+  const customerName = order.customerName?.trim() || 'Not provided';
+  const customerPhone = order.customerPhone?.trim() || 'Not provided';
+  const fullAddress =
+    [order.address, order.city, order.state]
+      .map((part) => String(part || '').trim())
+      .filter(Boolean)
+      .join(' | ') || 'Not provided';
 
-  const isPickup = order.deliveryMethod === 'Pick up in store' || order.deliveryMethod === 'Pickup';
-  const subject = `House of Omotuns Order Confirmation — ${order.orderNumber}`;
+  const productLines =
+    order.items.length > 0
+      ? order.items.map(
+          (item, idx) =>
+            `${idx + 1}. ${item.name} - Qty: ${item.quantity} x ${formatNaira(
+              item.price
+            )} = ${formatNaira(item.price * item.quantity)}`
+        )
+      : ['Not provided'];
+
+  const receiptLabel = order.receiptImage
+    ? order.receiptImage.startsWith('data:application/pdf')
+      ? `${orderNumber}-receipt.pdf`
+      : `${orderNumber}-receipt.jpg`
+    : 'No receipt uploaded';
+
+  const subject = `NEW ORDER RECEIVED - House of Omotuns - Order ${orderNumber}`;
   const body = [
-    `Hello ${order.customerName},`,
-    '',
-    'Thank you for shopping with House of Omotuns!',
-    '',
-    `Order ID: ${order.orderNumber}`,
-    `Payment Method: ${order.paymentMethod}`,
-    `Payment Status: ${order.paymentStatus}`,
-    `Delivery Status: ${order.status}`,
-    '',
-    'Items Ordered:',
-    itemsLines,
-    '',
+    'NEW ORDER RECEIVED - House of Omotuns Store',
+    `Order Number: ${orderNumber}`,
+    `Date & Time: ${formattedDateTime}`,
+    'CUSTOMER DETAILS',
+    `Name: ${customerName}`,
+    `Phone: ${customerPhone}`,
+    `Delivery Address: ${fullAddress}`,
+    'PRODUCTS ORDERED',
+    ...productLines,
     `Subtotal: ${formatNaira(order.subtotal)}`,
-    `Delivery Fee (${order.deliveryMethod}): ${
-      order.deliveryFee === 0 ? 'Free' : formatNaira(order.deliveryFee)
-    }`,
-    ...(order.waybillFee && order.waybillFee > 0
-      ? [`Waybill Park Drop-off Fee: ${formatNaira(order.waybillFee)}`]
-      : []),
-    `Total Amount: ${formatNaira(order.total)}`,
+    `Delivery Fee: ${formatNaira(order.deliveryFee + (order.waybillFee || 0))}`,
+    `TOTAL PRICE: ${formatNaira(order.total)}`,
+    `Payment Method: BANK TRANSFER (Moniepoint - 5362806791) - Receipt: ${receiptLabel}`,
+    'Status: Pending',
     '',
-    `Delivery Address: ${order.address}${
-      !isPickup && order.city ? `, ${order.city}, ${order.state}` : ''
-    }`,
-    ...(order.recipientIsMe === false && order.recipientName
-      ? [`Recipient: ${order.recipientName} (${order.recipientPhone || ''})`]
-      : []),
-    ...(order.orderNote ? [`Order Note: ${order.orderNote}`] : []),
-    '',
-    `Track Your Order Live: ${trackingUrl}`,
-    '',
-    'Bank Transfer Account:',
-    'Bank: MONIEPOINT | Account Name: OMOTUNS BEAUTY WORLD | Account Number: 5362806791',
-    '',
-    'Need help?',
-    'Call Us: +234 808 372 3275',
-    'WhatsApp: +234 802 666 4757 (https://wa.me/2348026664757)',
-    'Email: houseofomotuns@gmail.com',
+    `Track Your Order: ${trackingUrl}`,
     `Address: ${STORE_ADDRESS}`,
-    '',
-    'House of Omotuns — Shop Smart... Live Stylish...',
   ].join('\n');
 
   const mailtoHref = `mailto:${encodeURIComponent(
