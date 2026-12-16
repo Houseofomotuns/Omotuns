@@ -30,7 +30,7 @@ import {
   SUPABASE_CONFIG_ERROR_MESSAGE,
   supabase,
 } from '../lib/supabase';
-import { BRAND_LOGO_URL, NIGERIAN_STATES, Order, OrderStatus } from '../types';
+import { BRAND_LOGO_URL, NIGERIAN_STATES, Order, OrderStatus, normalizeOrderStatus } from '../types';
 import { formatDateTime, formatNaira } from '../utils/format';
 import { ProductCard } from './ProductCard';
 
@@ -44,88 +44,69 @@ interface TimelineStep {
 }
 
 function getTimelineSteps(order: Order): TimelineStep[] {
-  const st = String(order.status || '').trim().toLowerCase();
+  const normalizedStatus = normalizeOrderStatus(order.status);
   const ps = String(order.paymentStatus || '').trim().toLowerCase();
-  const pm = String(order.paymentMethod || '').trim().toLowerCase();
 
-  const statusRankMap: Record<string, number> = {
-    ordered: 1,
-    processing: 2,
-    shipped: 3,
-    'ready for pickup': 3,
-    'out for delivery': 4,
-    'picked up': 5,
-    delivered: 5,
-    cancelled: -1,
+  const statusRankMap: Record<OrderStatus, number> = {
+    'Awaiting Verification': 1,
+    Ordered: 1,
+    Paid: 2,
+    Processing: 3,
+    Shipped: 4,
+    'Out for Delivery': 4,
+    'Ready for Pickup': 4,
+    'Picked Up': 5,
+    Delivered: 5,
+    Cancelled: -1,
   };
-  const rawRank = statusRankMap[st] ?? 1;
+  const rank = statusRankMap[normalizedStatus] ?? 1;
+  const isRejected = ps === 'payment rejected' && rank < 2;
+  const isPaidOrBeyond = !isRejected && rank >= 2;
 
-  const isDelivered = st === 'delivered' || st === 'picked up';
-  const isDispatchedOrBeyond = rawRank >= 3; // Shipped, Ready for Pickup, Out for Delivery, Delivered, Picked Up
-  const isRejected = ps === 'payment rejected' && !isDelivered && !isDispatchedOrBeyond;
-  const isPaid =
-    !isRejected &&
-    (ps === 'paid' ||
-      ps.startsWith('paid -') ||
-      ps.includes('paid') ||
-      pm.includes('paystack') ||
-      isDelivered ||
-      isDispatchedOrBeyond);
-
-  const isPickup =
-    order.deliveryMethod === 'Pick up in store' || order.deliveryMethod === 'Pickup';
-
-  // Processing and beyond stay locked only while payment is NOT verified (and not yet shipped/delivered)
-  const rank = isPaid ? Math.max(1, rawRank) : 1;
+  const step4Label =
+    normalizedStatus === 'Ready for Pickup'
+      ? 'Ready for Pickup'
+      : normalizedStatus === 'Shipped'
+      ? 'Shipped'
+      : 'Shipped / Ready for Pickup';
 
   return [
     {
-      key: 'placed',
-      label: 'Order Placed',
-      done: true,
-      active: false,
+      key: 'awaiting',
+      label: 'Awaiting Verification',
+      sublabel: isRejected ? 'Contact WhatsApp' : rank === 1 ? 'Verifying payment' : undefined,
+      done: isPaidOrBeyond,
+      active: rank === 1,
       locked: false,
     },
     {
-      key: 'verified',
-      label: isPaid
-        ? 'Payment Verified'
-        : isRejected
-        ? 'Verification Failed'
-        : 'Admin Verifying Payment',
-      sublabel: isPaid ? undefined : isRejected ? 'Contact WhatsApp' : 'Waiting',
-      done: isPaid,
-      active: !isPaid,
-      locked: false,
+      key: 'paid',
+      label: 'Paid',
+      done: isPaidOrBeyond,
+      active: rank === 2,
+      locked: !isPaidOrBeyond,
     },
     {
       key: 'processing',
-      label: 'Order Confirmed',
-      sublabel: !isPaid ? 'Locked until Admin confirms' : undefined,
-      done: isPaid && rank >= 2,
-      active: isPaid && rank === 1,
-      locked: !isPaid,
+      label: 'Processing',
+      sublabel: !isPaidOrBeyond ? 'Locked until Paid' : undefined,
+      done: isPaidOrBeyond && rank >= 4,
+      active: isPaidOrBeyond && rank === 3,
+      locked: !isPaidOrBeyond,
     },
     {
       key: 'dispatch',
-      label: isPickup ? 'Ready for Pickup' : 'Shipped',
-      done: isPaid && rank >= 3,
-      active: isPaid && rank === 2,
-      locked: !isPaid,
-    },
-    {
-      key: 'out',
-      label: isPickup ? 'Pickup Counter' : 'Out for Delivery',
-      done: isPaid && rank >= 4,
-      active: isPaid && rank === 3,
-      locked: !isPaid,
+      label: step4Label,
+      done: isPaidOrBeyond && rank >= 5,
+      active: isPaidOrBeyond && rank === 4,
+      locked: !isPaidOrBeyond,
     },
     {
       key: 'delivered',
-      label: isPickup ? 'Picked Up' : 'Delivered',
-      done: isPaid && rank >= 5,
+      label: 'Delivered',
+      done: isPaidOrBeyond && rank >= 5,
       active: false,
-      locked: !isPaid,
+      locked: !isPaidOrBeyond,
     },
   ];
 }
@@ -872,9 +853,10 @@ export const AccountView: React.FC<{ initialTab?: 'orders' | 'tracking' | 'wishl
       )}
 
       {trackedOrder && (() => {
+        const currentStatus = normalizeOrderStatus(trackedOrder.status);
         const timelineSteps = getTimelineSteps(trackedOrder);
         const eta = getEstimatedArrival(trackedOrder);
-        const isAwaitingVerification = trackedOrder.paymentStatus === 'Awaiting Verification';
+        const isAwaitingVerification = currentStatus === 'Awaiting Verification';
         const isRejected = trackedOrder.paymentStatus === 'Payment Rejected';
         const isPdfReceipt = Boolean(
           trackedOrder.receiptImage?.startsWith('data:application/pdf')
@@ -893,24 +875,28 @@ export const AccountView: React.FC<{ initialTab?: 'orders' | 'tracking' | 'wishl
                   </span>
                   <span
                     className={`px-2.5 py-0.5 rounded-full text-xs font-semibold border ${
-                      trackedOrder.status === 'Delivered' || trackedOrder.status === 'Picked Up'
+                      currentStatus === 'Delivered'
                         ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                        : currentStatus === 'Awaiting Verification'
+                        ? 'bg-amber-100 text-amber-800 border-amber-300'
                         : 'bg-[#FFF1F2] text-[#EC4899] border-pink-200'
                     }`}
                   >
-                    {trackedOrder.status}
+                    {currentStatus}
                   </span>
-                  <span
-                    className={`px-2.5 py-0.5 rounded-full text-xs font-semibold border ${renderPaymentBadgeClass(
-                      trackedOrder.paymentStatus
-                    )}`}
-                  >
-                    {trackedOrder.paymentStatus}
-                  </span>
+                  {isRejected && (
+                    <span
+                      className={`px-2.5 py-0.5 rounded-full text-xs font-semibold border ${renderPaymentBadgeClass(
+                        trackedOrder.paymentStatus
+                      )}`}
+                    >
+                      {trackedOrder.paymentStatus}
+                    </span>
+                  )}
                 </div>
                 <p className="text-xs text-zinc-500 mt-1">
                   Placed {formatDateTime(trackedOrder.createdAt)} · Bank Transfer
-                  {trackedOrder.paidAt ? ` · Verified ${formatDateTime(trackedOrder.paidAt)}` : ''}
+                  {trackedOrder.paidAt ? ` · Paid ${formatDateTime(trackedOrder.paidAt)}` : ''}
                 </p>
               </div>
               <div className="flex sm:flex-col items-center sm:items-end justify-between gap-2">
@@ -1037,13 +1023,13 @@ export const AccountView: React.FC<{ initialTab?: 'orders' | 'tracking' | 'wishl
               </div>
             </div>
 
-            {/* 6-Step Visual Timeline */}
-            {trackedOrder.status === 'Cancelled' ? (
+            {/* 5-Step Read-Only Visual Timeline */}
+            {currentStatus === 'Cancelled' ? (
               <div className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-xs font-medium text-rose-700">
                 This order was cancelled. Call +234 808 372 3275 or WhatsApp +234 802 666 4757 if you need help.
               </div>
             ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 pt-1">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 pt-1">
                 {timelineSteps.map((step, idx) => (
                   <div
                     key={step.key}
@@ -1512,6 +1498,7 @@ export const AccountView: React.FC<{ initialTab?: 'orders' | 'tracking' | 'wishl
             </div>
           ) : (
             sortedOrders.map((order) => {
+              const currentStatus = normalizeOrderStatus(order.status);
               const timelineSteps = getTimelineSteps(order);
               const eta = getEstimatedArrival(order);
               const openTrackDetails = () => {
@@ -1540,18 +1527,22 @@ export const AccountView: React.FC<{ initialTab?: 'orders' | 'tracking' | 'wishl
                       <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500">
                         <span className="font-mono font-bold text-zinc-950">{order.orderNumber}</span>
                         <span
-                          className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${renderPaymentBadgeClass(
-                            order.paymentStatus
-                          )}`}
+                          className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
+                            currentStatus === 'Delivered'
+                              ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                              : currentStatus === 'Awaiting Verification'
+                              ? 'bg-amber-100 text-amber-800 border-amber-300'
+                              : 'bg-[#FFF1F2] text-[#EC4899] border-pink-200'
+                          }`}
                         >
-                          {order.paymentStatus}
+                          {currentStatus}
                         </span>
                         <span aria-hidden="true">·</span>
                         <span>{formatDateTime(order.createdAt)}</span>
                       </div>
                       <p className="text-xs text-zinc-500 mt-1">
                         Bank Transfer
-                        {order.paidAt ? ` · Verified ${formatDateTime(order.paidAt)}` : ''} ·{' '}
+                        {order.paidAt ? ` · Paid ${formatDateTime(order.paidAt)}` : ''} ·{' '}
                         {order.deliveryMethod}
                       </p>
                       <p className="text-xs font-medium text-[#9A7210] mt-1">
@@ -1565,12 +1556,12 @@ export const AccountView: React.FC<{ initialTab?: 'orders' | 'tracking' | 'wishl
                         </span>
                         <p
                           className={`text-xs font-semibold ${
-                            order.status === 'Delivered' || order.status === 'Picked Up'
+                            currentStatus === 'Delivered'
                               ? 'text-emerald-700'
                               : 'text-pink-600'
                           }`}
                         >
-                          {order.status}
+                          {currentStatus}
                         </p>
                       </div>
                       <div
@@ -1588,7 +1579,7 @@ export const AccountView: React.FC<{ initialTab?: 'orders' | 'tracking' | 'wishl
                     </div>
                   </div>
 
-                  {order.paymentStatus === 'Awaiting Verification' && (
+                  {currentStatus === 'Awaiting Verification' && (
                     <div className="rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-xs text-amber-900">
                       Your receipt is received. Admin is verifying your payment. Processing will start after Admin confirms.
                     </div>
@@ -1614,13 +1605,13 @@ export const AccountView: React.FC<{ initialTab?: 'orders' | 'tracking' | 'wishl
                     </div>
                   )}
 
-                  {/* 6-Step Visual Timeline */}
-                  {order.status === 'Cancelled' ? (
+                  {/* 5-Step Read-Only Visual Timeline */}
+                  {currentStatus === 'Cancelled' ? (
                     <div className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-xs font-medium text-rose-700">
                       This order was cancelled. Call +234 808 372 3275 if you need help.
                     </div>
                   ) : (
-                    <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 pt-1">
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-1">
                       {timelineSteps.map((step, idx) => (
                         <div key={step.key} className="flex flex-col items-center text-center">
                           <div

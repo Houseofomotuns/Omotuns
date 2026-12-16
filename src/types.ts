@@ -127,15 +127,40 @@ export const NIGERIAN_STATES = [
   'Sokoto',
 ] as const;
 
+export const ORDER_STATUSES = [
+  'Awaiting Verification',
+  'Paid',
+  'Processing',
+  'Shipped',
+  'Ready for Pickup',
+  'Delivered',
+] as const;
+
 export type OrderStatus =
-  | 'Ordered'
+  | 'Awaiting Verification'
+  | 'Paid'
   | 'Processing'
   | 'Shipped'
-  | 'Out for Delivery'
   | 'Ready for Pickup'
-  | 'Picked Up'
   | 'Delivered'
+  | 'Ordered'
+  | 'Out for Delivery'
+  | 'Picked Up'
   | 'Cancelled';
+
+export function normalizeOrderStatus(raw?: string | null): OrderStatus {
+  const clean = String(raw || '').trim().toLowerCase();
+  if (!clean || clean === 'awaiting verification' || clean === 'ordered') {
+    return 'Awaiting Verification';
+  }
+  if (clean === 'paid') return 'Paid';
+  if (clean === 'processing') return 'Processing';
+  if (clean === 'shipped' || clean === 'out for delivery') return 'Shipped';
+  if (clean === 'ready for pickup') return 'Ready for Pickup';
+  if (clean === 'delivered' || clean === 'picked up') return 'Delivered';
+  if (clean === 'cancelled') return 'Cancelled';
+  return 'Awaiting Verification';
+}
 export type DeliveryMethod =
   | 'Pick up in store'
   | 'Ifo / Sango Delivery'

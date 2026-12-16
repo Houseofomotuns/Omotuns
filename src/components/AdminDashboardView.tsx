@@ -17,7 +17,6 @@ import {
   FolderKanban,
   Image as ImageIcon,
   LayoutDashboard,
-  Lock,
   Mail,
   Megaphone,
   MessageSquare,
@@ -57,12 +56,12 @@ import {
   DEFAULT_PROMO_IMAGE,
   Order,
   OrderStatus,
-  PaymentStatus,
   Product,
   PromoBanner,
   StoreSettings,
   getProductCategories,
   normalizeCategoryName,
+  normalizeOrderStatus,
   productHasCategory,
 } from '../types';
 import { formatDateTime, formatNaira } from '../utils/format';
@@ -247,9 +246,7 @@ export const AdminDashboardView: React.FC = () => {
     deletePromo,
     saveSettings,
     updateOrderStatus,
-    verifyBankTransferOrder,
-    verifyAndConfirmOrder,
-    rejectBankTransferReceipt,
+    confirmOrderPayment,
     sendOrderConfirmationEmail,
     navigate,
     showToast,
@@ -266,8 +263,6 @@ export const AdminDashboardView: React.FC = () => {
     | 'Ready for Pickup'
   >('All');
   const [orderSearch, setOrderSearch] = useState('');
-  const [rejectingOrderId, setRejectingOrderId] = useState<string | null>(null);
-  const [rejectionReasonInput, setRejectionReasonInput] = useState('');
   const [zoomReceipt, setZoomReceipt] = useState<{
     url: string;
     orderNumber: string;
@@ -301,6 +296,7 @@ export const AdminDashboardView: React.FC = () => {
   const cameraInputRef = useRef<HTMLInputElement>(null);
 
   const [inspectOrder, setInspectOrder] = useState<Order | null>(null);
+  const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
   const [bannerDraft, setBannerDraft] = useState<Banner>(banner);
   const [promoDraft, setPromoDraft] = useState<PromoBanner>({
     id: '',
@@ -370,14 +366,18 @@ export const AdminDashboardView: React.FC = () => {
     }
   }, [isAdmin, tab, fetchAllCustomers, fetchAllReviews]);
 
-  const isPaidOrder = (o: Order) =>
-    o.paymentStatus === 'Paid - Bank Transfer' ||
-    o.paymentStatus === 'Paid' ||
-    o.paymentStatus === 'Paid - Paystack' ||
-    o.paymentMethod === 'Paystack';
+  const isPaidOrder = (o: Order) => {
+    const st = normalizeOrderStatus(o.status);
+    return (
+      st === 'Paid' ||
+      st === 'Processing' ||
+      st === 'Shipped' ||
+      st === 'Ready for Pickup' ||
+      st === 'Delivered'
+    );
+  };
   const isPendingOrder = (o: Order) =>
-    o.paymentStatus === 'Awaiting Verification' && o.paymentMethod !== 'Paystack';
-  const isRejectedOrder = (o: Order) => o.paymentStatus === 'Payment Rejected';
+    normalizeOrderStatus(o.status) === 'Awaiting Verification';
 
   const metrics = useMemo(() => {
     const paidOrders = orders.filter((o) => isPaidOrder(o) && o.status !== 'Cancelled');
@@ -434,13 +434,111 @@ export const AdminDashboardView: React.FC = () => {
     });
   };
 
-  const handleConfirmRejectReceipt = async (order: Order) => {
-    const reason =
-      rejectionReasonInput.trim() ||
-      'Payment could not be verified. Please contact us on WhatsApp.';
-    await rejectBankTransferReceipt(order, reason);
-    setRejectingOrderId(null);
-    setRejectionReasonInput('');
+  const orderStatusBadgeClass = (status: OrderStatus): string => {
+    const st = normalizeOrderStatus(status);
+    if (st === 'Awaiting Verification') return 'bg-amber-100 text-amber-800 border-amber-300';
+    if (st === 'Paid') return 'bg-emerald-100 text-emerald-800 border-emerald-300';
+    if (st === 'Processing') return 'bg-pink-100 text-pink-800 border-pink-300';
+    if (st === 'Shipped') return 'bg-sky-100 text-sky-800 border-sky-300';
+    if (st === 'Ready for Pickup') return 'bg-violet-100 text-violet-800 border-violet-300';
+    if (st === 'Delivered') return 'bg-emerald-100 text-emerald-800 border-emerald-300';
+    return 'bg-zinc-100 text-zinc-700 border-zinc-200';
+  };
+
+  const handleAdminConfirmPayment = async (order: Order) => {
+    if (updatingOrderId) return;
+    setUpdatingOrderId(order.id);
+    try {
+      await confirmOrderPayment(order);
+    } finally {
+      setUpdatingOrderId(null);
+    }
+  };
+
+  const handleAdminTransitionStatus = async (order: Order, nextStatus: OrderStatus) => {
+    if (updatingOrderId) return;
+    setUpdatingOrderId(order.id);
+    try {
+      await updateOrderStatus(order.id, nextStatus);
+    } finally {
+      setUpdatingOrderId(null);
+    }
+  };
+
+  const renderAdminOrderNextActions = (order: Order) => {
+    const currentStatus = normalizeOrderStatus(order.status);
+    const busy = updatingOrderId === order.id;
+
+    if (currentStatus === 'Awaiting Verification') {
+      return (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void handleAdminConfirmPayment(order)}
+          className="min-h-[42px] w-full px-3.5 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 disabled:opacity-60 transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer"
+        >
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{busy ? 'Confirming & Moving to Processing...' : 'Confirm Payment → Paid'}</span>
+        </button>
+      );
+    }
+
+    if (currentStatus === 'Paid') {
+      return (
+        <div className="min-h-[40px] w-full px-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center justify-center gap-1.5">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>Paid — Auto-moving to Processing</span>
+        </div>
+      );
+    }
+
+    if (currentStatus === 'Processing') {
+      return (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleAdminTransitionStatus(order, 'Shipped')}
+            className="min-h-[42px] px-3 rounded-xl bg-[#0A0A0A] text-[#D4AF37] border border-[#D4AF37]/60 text-xs font-bold hover:bg-zinc-900 disabled:opacity-60 transition-colors cursor-pointer"
+          >
+            {busy ? 'Updating...' : 'Mark as Shipped'}
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleAdminTransitionStatus(order, 'Ready for Pickup')}
+            className="min-h-[42px] px-3 rounded-xl bg-[#EC4899] text-white text-xs font-bold hover:bg-[#D4AF37] hover:text-[#0A0A0A] disabled:opacity-60 transition-colors cursor-pointer"
+          >
+            {busy ? 'Updating...' : 'Mark as Ready for Pickup'}
+          </button>
+        </div>
+      );
+    }
+
+    if (currentStatus === 'Shipped' || currentStatus === 'Ready for Pickup') {
+      return (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void handleAdminTransitionStatus(order, 'Delivered')}
+          className="min-h-[42px] w-full px-3.5 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 disabled:opacity-60 transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer"
+        >
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{busy ? 'Updating...' : 'Mark as Delivered'}</span>
+        </button>
+      );
+    }
+
+    if (currentStatus === 'Delivered') {
+      return (
+        <div className="min-h-[40px] w-full px-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold flex items-center justify-center gap-1.5">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>Completed</span>
+        </div>
+      );
+    }
+
+    return null;
   };
 
   // Strict Admin Gate
@@ -1889,15 +1987,10 @@ export const AdminDashboardView: React.FC = () => {
 
       {/* 3. ORDERS MANAGER */}
       {tab === 'orders' && (() => {
-        const searchTerm = orderSearch.trim().toLowerCase();
+        const searchTerm = orderSearch.trim().replace(/^#+/, '').toLowerCase();
         const matchesFilter = (o: Order) => {
-          if (orderFilter === 'Awaiting Verification') return isPendingOrder(o);
-          if (orderFilter === 'Paid') return isPaidOrder(o);
-          if (orderFilter === 'Processing') return o.status === 'Processing';
-          if (orderFilter === 'Shipped') return o.status === 'Shipped';
-          if (orderFilter === 'Delivered') return o.status === 'Delivered';
-          if (orderFilter === 'Ready for Pickup') return o.status === 'Ready for Pickup';
-          return true;
+          if (orderFilter === 'All') return true;
+          return normalizeOrderStatus(o.status) === orderFilter;
         };
 
         const filteredOrders = orders.filter((o) => {
@@ -1905,40 +1998,28 @@ export const AdminDashboardView: React.FC = () => {
           if (!searchTerm) return true;
           return (
             o.orderNumber.toLowerCase().includes(searchTerm) ||
+            o.id.toLowerCase().includes(searchTerm) ||
             o.customerName.toLowerCase().includes(searchTerm) ||
             o.customerEmail.toLowerCase().includes(searchTerm) ||
             o.customerPhone.toLowerCase().includes(searchTerm) ||
             (o.recipientName || '').toLowerCase().includes(searchTerm) ||
             (o.orderNote || '').toLowerCase().includes(searchTerm) ||
-            o.id.toLowerCase().includes(searchTerm)
+            o.items.some((it) => it.name.toLowerCase().includes(searchTerm))
           );
         });
 
         const counts = {
           All: orders.length,
-          'Awaiting Verification': orders.filter(isPendingOrder).length,
-          Paid: orders.filter(isPaidOrder).length,
-          Processing: orders.filter((o) => o.status === 'Processing').length,
-          Shipped: orders.filter((o) => o.status === 'Shipped').length,
-          Delivered: orders.filter((o) => o.status === 'Delivered').length,
-          'Ready for Pickup': orders.filter((o) => o.status === 'Ready for Pickup').length,
-        };
-
-        const DELIVERY_STATUSES: OrderStatus[] = [
-          'Ordered',
-          'Processing',
-          'Shipped',
-          'Out for Delivery',
-          'Ready for Pickup',
-          'Picked Up',
-          'Delivered',
-          'Cancelled',
-        ];
-
-        const paymentBadgeClass = (order: Order) => {
-          if (isPendingOrder(order)) return 'bg-amber-100 text-amber-800 border-amber-300';
-          if (isRejectedOrder(order)) return 'bg-rose-100 text-rose-800 border-rose-300';
-          return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+          'Awaiting Verification': orders.filter(
+            (o) => normalizeOrderStatus(o.status) === 'Awaiting Verification'
+          ).length,
+          Paid: orders.filter((o) => normalizeOrderStatus(o.status) === 'Paid').length,
+          Processing: orders.filter((o) => normalizeOrderStatus(o.status) === 'Processing').length,
+          Shipped: orders.filter((o) => normalizeOrderStatus(o.status) === 'Shipped').length,
+          'Ready for Pickup': orders.filter(
+            (o) => normalizeOrderStatus(o.status) === 'Ready for Pickup'
+          ).length,
+          Delivered: orders.filter((o) => normalizeOrderStatus(o.status) === 'Delivered').length,
         };
 
         return (
@@ -1947,16 +2028,28 @@ export const AdminDashboardView: React.FC = () => {
           <div className="relative">
             <Search className="w-4 h-4 text-[#9A7210] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
-              type="search"
+              type="text"
+              name="admin-order-search"
+              autoComplete="off"
               value={orderSearch}
               onChange={(e) => setOrderSearch(e.target.value)}
-              placeholder="Search orders by Order ID, Customer Name, Email, or Phone..."
+              placeholder="Search orders by Order ID (HOO-xxxx), Customer Name, Email, or Phone..."
               aria-label="Search orders"
-              className="w-full h-11 pl-10 pr-4 rounded-xl border border-pink-200 bg-white text-sm text-[#0A0A0A] focus:outline-none focus:border-[#EC4899]"
+              className="w-full h-11 pl-10 pr-10 rounded-xl border border-pink-200 bg-white text-sm text-[#0A0A0A] focus:outline-none focus:border-[#EC4899]"
             />
+            {orderSearch.trim() !== '' && (
+              <button
+                type="button"
+                onClick={() => setOrderSearch('')}
+                aria-label="Clear order search"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full hover:bg-rose-50 text-zinc-500 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
 
-          {/* Order Status / Payment Filters */}
+          {/* Order Status Filters */}
           <div className="flex flex-wrap items-center gap-2">
             {(
               [
@@ -1965,8 +2058,8 @@ export const AdminDashboardView: React.FC = () => {
                 'Paid',
                 'Processing',
                 'Shipped',
-                'Delivered',
                 'Ready for Pickup',
+                'Delivered',
               ] as const
             ).map((filterKey) => {
               const active = orderFilter === filterKey;
@@ -1991,175 +2084,139 @@ export const AdminDashboardView: React.FC = () => {
           </div>
 
           {filteredOrders.length === 0 ? (
-            <div className="bg-white rounded-3xl border border-pink-100 p-10 text-center text-sm text-zinc-500">
-              {orders.length === 0
-                ? 'Customer orders will appear here in real time once placed.'
-                : 'No orders match your current filter or search query.'}
+            <div className="bg-white rounded-3xl border border-pink-100 p-10 text-center space-y-3">
+              <p className="text-sm text-zinc-500">
+                {orders.length === 0
+                  ? 'Customer orders will appear here in real time once placed.'
+                  : 'No orders match your current filter or search query.'}
+              </p>
+              {orders.length > 0 && (orderFilter !== 'All' || orderSearch.trim() !== '') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOrderFilter('All');
+                    setOrderSearch('');
+                  }}
+                  className="px-4 py-2 rounded-xl bg-[#0A0A0A] text-[#D4AF37] text-xs font-semibold cursor-pointer"
+                >
+                  Show All Orders
+                </button>
+              )}
             </div>
           ) : (
-            <>
-              {/* Mobile Order Cards */}
-              <div className="grid grid-cols-1 gap-3 md:hidden">
-                {filteredOrders.map((order) => {
-                  const itemCount = order.items.reduce((sum, item) => sum + item.quantity, 0);
-                  const isPdfReceipt = Boolean(
-                    order.receiptImage?.startsWith('data:application/pdf')
-                  );
-                  return (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {filteredOrders.map((order) => {
+                const currentStatus = normalizeOrderStatus(order.status);
+                const itemCount = order.items.reduce((sum, item) => sum + item.quantity, 0);
+                const isPdfReceipt = Boolean(
+                  order.receiptImage?.startsWith('data:application/pdf')
+                );
+                return (
                   <div
                     key={order.id}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => setInspectOrder(order)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        setInspectOrder(order);
-                      }
-                    }}
-                    className="bg-white rounded-2xl border border-pink-100 hover:border-[#D4AF37] p-4 space-y-3 cursor-pointer"
+                    className="bg-white rounded-2xl border border-pink-100 hover:border-[#D4AF37] p-4 sm:p-5 flex flex-col justify-between gap-3.5 transition-colors shadow-sm"
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <p className="font-mono font-bold text-xs text-zinc-950">{order.orderNumber}</p>
-                          <span
-                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${paymentBadgeClass(order)}`}
-                          >
-                            {order.paymentStatus}
-                          </span>
+                    <div className="space-y-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <p className="font-mono font-bold text-xs text-zinc-950">
+                              {order.orderNumber}
+                            </p>
+                            <span
+                              className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${orderStatusBadgeClass(
+                                currentStatus
+                              )}`}
+                            >
+                              {currentStatus}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-zinc-400 mt-1">
+                            {formatDateTime(order.createdAt)} · {itemCount}{' '}
+                            {itemCount === 1 ? 'item' : 'items'}
+                          </p>
                         </div>
-                        <p className="text-[11px] text-zinc-400 mt-0.5">
-                          {formatDateTime(order.createdAt)} · {itemCount} {itemCount === 1 ? 'item' : 'items'}
-                        </p>
+                        <span className="font-bold text-sm text-[#9A7210] tabular-nums shrink-0">
+                          {formatNaira(order.total)}
+                        </span>
                       </div>
-                      <span className="font-bold text-sm text-[#9A7210] tabular-nums">
-                        {formatNaira(order.total)}
-                      </span>
-                    </div>
 
-                    <div className="flex items-center justify-between gap-3 text-xs text-zinc-700">
-                      <div className="min-w-0">
-                        <p className="font-semibold text-zinc-900 truncate">{order.customerName}</p>
-                        <p className="text-zinc-500 truncate">
-                          {order.deliveryMethod} · {order.customerPhone}
-                        </p>
-                        <p className="text-[11px] text-zinc-400 truncate">{order.customerEmail}</p>
-                      </div>
-                      {order.receiptImage && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (order.receiptImage) {
-                              openReceiptFullscreen(order.receiptImage, order.orderNumber);
-                            }
-                          }}
-                          className="shrink-0 rounded-xl border border-pink-200 bg-rose-50 overflow-hidden w-14 h-14 flex items-center justify-center cursor-pointer"
-                          aria-label={`View receipt for ${order.orderNumber}`}
-                        >
-                          {isPdfReceipt ? (
-                            <FileText className="w-6 h-6 text-[#EC4899]" />
-                          ) : (
-                            <img
-                              src={order.receiptImage}
-                              alt={`Receipt for ${order.orderNumber}`}
-                              className="w-full h-full object-cover"
-                            />
+                      <div className="flex items-start justify-between gap-3 text-xs text-zinc-700 bg-rose-50/40 rounded-xl p-3 border border-pink-100/70">
+                        <div className="min-w-0 space-y-0.5">
+                          <p className="font-semibold text-zinc-900 truncate">{order.customerName}</p>
+                          <p className="text-zinc-600 truncate">
+                            {order.deliveryMethod} · {order.customerPhone || 'No phone'}
+                          </p>
+                          {order.customerEmail && (
+                            <p className="text-[11px] text-zinc-500 truncate">
+                              {order.customerEmail}
+                            </p>
                           )}
-                        </button>
-                      )}
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2.5" onClick={(e) => e.stopPropagation()}>
-                      <div>
-                        <label className="block text-[11px] font-medium text-zinc-500 mb-1">
-                          Payment Status
-                        </label>
-                        <select
-                          value={order.paymentStatus}
-                          onChange={(e) =>
-                            void updateOrderStatus(order.id, order.status, e.target.value as PaymentStatus)
-                          }
-                          className="w-full min-h-[44px] px-2.5 rounded-xl border border-pink-200 text-xs font-medium bg-white"
-                        >
-                          <option value="Awaiting Verification">Awaiting Verification</option>
-                          <option value="Paid - Bank Transfer">Paid - Bank Transfer</option>
-                          <option value="Payment Rejected">Payment Rejected</option>
-                          <option value="Paid">Paid</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-medium text-zinc-500 mb-1">
-                          Delivery Status
-                        </label>
-                        <select
-                          value={order.status}
-                          onChange={(e) =>
-                            void updateOrderStatus(order.id, e.target.value as OrderStatus)
-                          }
-                          className="w-full min-h-[44px] px-2.5 rounded-xl border border-pink-200 text-xs font-semibold bg-white text-pink-700"
-                        >
-                          {DELIVERY_STATUSES.map((st) => {
-                            const locked =
-                              !isPaidOrder(order) &&
-                              order.paymentMethod !== 'Paystack' &&
-                              st !== 'Ordered' &&
-                              st !== 'Cancelled';
-                            return (
-                              <option key={st} value={st} disabled={locked}>
-                                {locked ? `${st} (Verify first)` : st}
-                              </option>
-                            );
-                          })}
-                        </select>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-col gap-2" onClick={(e) => e.stopPropagation()}>
-                      {order.status !== 'Cancelled' &&
-                        (order.paymentStatus !== 'Paid' || order.status !== 'Delivered') && (
-                          <button
-                            type="button"
-                            onClick={() => void verifyAndConfirmOrder(order)}
-                            className="min-h-[42px] w-full px-3 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                          >
-                            <CheckCircle2 className="w-4 h-4 shrink-0" />
-                            <span>Verify &amp; Confirm</span>
-                          </button>
-                        )}
-                      {isPendingOrder(order) && (
-                        <div className="grid grid-cols-2 gap-2">
-                          <button
-                            type="button"
-                            onClick={() => void verifyBankTransferOrder(order)}
-                            className="min-h-[42px] px-2.5 rounded-xl border border-emerald-300 bg-emerald-50 text-emerald-800 text-xs font-semibold hover:bg-emerald-100 transition-colors inline-flex items-center justify-center gap-1 cursor-pointer"
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>Verify Only</span>
-                          </button>
+                          {order.address && (
+                            <p className="text-[11px] text-zinc-500 truncate">
+                              {order.address}
+                              {order.city ? `, ${order.city}` : ''}
+                            </p>
+                          )}
+                        </div>
+                        {order.receiptImage && (
                           <button
                             type="button"
                             onClick={() => {
-                              setInspectOrder(order);
-                              setRejectingOrderId(order.id);
-                              setRejectionReasonInput('');
+                              if (order.receiptImage) {
+                                openReceiptFullscreen(order.receiptImage, order.orderNumber);
+                              }
                             }}
-                            className="min-h-[42px] px-2.5 rounded-xl border border-rose-300 bg-rose-50 text-rose-700 text-xs font-semibold hover:bg-rose-100 cursor-pointer"
+                            className="shrink-0 rounded-xl border border-pink-200 bg-white overflow-hidden w-14 h-14 flex items-center justify-center cursor-pointer"
+                            aria-label={`View receipt for ${order.orderNumber}`}
                           >
-                            Reject Receipt
+                            {isPdfReceipt ? (
+                              <FileText className="w-6 h-6 text-[#EC4899]" />
+                            ) : (
+                              <img
+                                src={order.receiptImage}
+                                alt={`Receipt for ${order.orderNumber}`}
+                                className="w-full h-full object-cover"
+                              />
+                            )}
                           </button>
+                        )}
+                      </div>
+
+                      {order.items.length > 0 && (
+                        <div className="text-[11px] text-zinc-600 space-y-0.5">
+                          {order.items.slice(0, 3).map((it, idx) => (
+                            <p key={idx} className="truncate">
+                              {it.quantity}× {it.name}
+                              {it.size ? ` (${it.size}` : ''}
+                              {it.color ? `${it.size ? ' / ' : ' ('}${it.color}` : ''}
+                              {it.size || it.color ? ')' : ''}
+                            </p>
+                          ))}
+                          {order.items.length > 3 && (
+                            <p className="text-zinc-400">
+                              +{order.items.length - 3} more item(s)
+                            </p>
+                          )}
                         </div>
                       )}
-                      <div className="grid grid-cols-2 gap-2">
+                    </div>
+
+                    <div className="space-y-2 pt-2 border-t border-pink-100">
+                      {renderAdminOrderNextActions(order)}
+
+                      <div className="flex items-center justify-between gap-2">
                         {order.receiptImage ? (
                           <a
                             href={order.receiptImage}
-                            download={getReceiptDownloadFilename(order.orderNumber, order.receiptImage)}
-                            className="min-h-[42px] rounded-xl border border-pink-200 bg-white text-zinc-700 text-xs font-semibold hover:bg-rose-50 inline-flex items-center justify-center gap-1.5"
+                            download={getReceiptDownloadFilename(
+                              order.orderNumber,
+                              order.receiptImage
+                            )}
+                            className="min-h-[38px] flex-1 rounded-xl border border-pink-200 bg-white text-zinc-700 text-xs font-semibold hover:bg-rose-50 inline-flex items-center justify-center gap-1.5"
                           >
                             <Download className="w-3.5 h-3.5 text-[#9A7210]" />
-                            <span>Download Receipt</span>
+                            <span>Receipt</span>
                           </a>
                         ) : (
                           <button
@@ -2167,7 +2224,7 @@ export const AdminDashboardView: React.FC = () => {
                             onClick={() =>
                               void sendOrderConfirmationEmail(order, { copyAndOpenMail: true })
                             }
-                            className="min-h-[42px] rounded-xl border border-pink-200 bg-white text-zinc-700 text-xs font-semibold hover:bg-rose-50 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                            className="min-h-[38px] flex-1 rounded-xl border border-pink-200 bg-white text-zinc-700 text-xs font-semibold hover:bg-rose-50 inline-flex items-center justify-center gap-1.5 cursor-pointer"
                           >
                             <Mail className="w-3.5 h-3.5 text-[#EC4899]" />
                             <span>Resend Email</span>
@@ -2176,185 +2233,16 @@ export const AdminDashboardView: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => setInspectOrder(order)}
-                          className="min-h-[42px] rounded-xl bg-rose-50 text-pink-700 text-xs font-semibold hover:bg-pink-100 cursor-pointer"
+                          className="min-h-[38px] flex-1 rounded-xl bg-rose-50 text-pink-700 text-xs font-semibold hover:bg-pink-100 cursor-pointer"
                         >
-                          View Receipt &amp; Details
+                          View Details
                         </button>
                       </div>
                     </div>
                   </div>
-                  );
-                })}
-              </div>
-
-              {/* Desktop Order Table */}
-              <div className="hidden md:block bg-white rounded-3xl border border-pink-100 overflow-hidden">
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-sm">
-                    <thead className="bg-rose-50/70 border-b border-pink-100 text-xs text-zinc-600">
-                      <tr>
-                        <th className="py-3.5 px-4 font-semibold">Order</th>
-                        <th className="py-3.5 px-4 font-semibold">Customer &amp; Delivery</th>
-                        <th className="py-3.5 px-4 font-semibold">Items</th>
-                        <th className="py-3.5 px-4 font-semibold">Payment &amp; Receipt</th>
-                        <th className="py-3.5 px-4 font-semibold text-right">Total</th>
-                        <th className="py-3.5 px-4 font-semibold">Delivery Status</th>
-                        <th className="py-3.5 px-4 font-semibold text-right">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-pink-50">
-                      {filteredOrders.map((order) => {
-                        const itemCount = order.items.reduce((sum, item) => sum + item.quantity, 0);
-                        const isPdfReceipt = Boolean(
-                          order.receiptImage?.startsWith('data:application/pdf')
-                        );
-                        return (
-                        <tr
-                          key={order.id}
-                          onClick={() => setInspectOrder(order)}
-                          className="hover:bg-rose-50/40 cursor-pointer transition-colors"
-                        >
-                          <td className="py-3 px-4">
-                            <p className="font-mono font-semibold text-zinc-900 text-xs">{order.orderNumber}</p>
-                            <p className="text-[11px] text-zinc-400">{formatDateTime(order.createdAt)}</p>
-                          </td>
-                          <td className="py-3 px-4">
-                            <p className="font-medium text-zinc-900">{order.customerName}</p>
-                            <p className="text-xs text-zinc-500">
-                              {order.deliveryMethod} · {order.customerPhone}
-                            </p>
-                            <p className="text-[11px] text-zinc-400">{order.customerEmail}</p>
-                          </td>
-                          <td className="py-3 px-4 text-xs font-semibold text-zinc-700 whitespace-nowrap">
-                            {itemCount} {itemCount === 1 ? 'item' : 'items'}
-                          </td>
-                          <td className="py-3 px-4" onClick={(e) => e.stopPropagation()}>
-                            <div className="flex items-center gap-2 mb-1">
-                              <span
-                                className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${paymentBadgeClass(order)}`}
-                              >
-                                {order.paymentStatus}
-                              </span>
-                              {order.receiptImage && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (order.receiptImage) {
-                                      openReceiptFullscreen(order.receiptImage, order.orderNumber);
-                                    }
-                                  }}
-                                  className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-[#FFF1F2] text-[#EC4899] border border-pink-200 hover:bg-pink-100 inline-flex items-center gap-1 cursor-pointer"
-                                >
-                                  <ZoomIn className="w-3 h-3" />
-                                  <span>{isPdfReceipt ? 'PDF' : 'Receipt'}</span>
-                                </button>
-                              )}
-                            </div>
-                            <select
-                              value={order.paymentStatus}
-                              onChange={(e) =>
-                                void updateOrderStatus(order.id, order.status, e.target.value as PaymentStatus)
-                              }
-                              className="h-9 px-2 rounded-lg border border-pink-200 text-xs bg-white"
-                            >
-                              <option value="Awaiting Verification">Awaiting Verification</option>
-                              <option value="Paid - Bank Transfer">Paid - Bank Transfer</option>
-                              <option value="Payment Rejected">Payment Rejected</option>
-                              <option value="Paid">Paid</option>
-                            </select>
-                          </td>
-                          <td className="py-3 px-4 text-right font-bold text-zinc-950 tabular-nums whitespace-nowrap">
-                            {formatNaira(order.total)}
-                          </td>
-                          <td className="py-3 px-4" onClick={(e) => e.stopPropagation()}>
-                            <select
-                              value={order.status}
-                              onChange={(e) =>
-                                void updateOrderStatus(order.id, e.target.value as OrderStatus)
-                              }
-                              className="h-9 px-2 rounded-lg border border-pink-200 text-xs font-semibold bg-white text-pink-700"
-                            >
-                              {DELIVERY_STATUSES.map((st) => {
-                                const locked =
-                                  !isPaidOrder(order) &&
-                                  order.paymentMethod !== 'Paystack' &&
-                                  st !== 'Ordered' &&
-                                  st !== 'Cancelled';
-                                return (
-                                  <option key={st} value={st} disabled={locked}>
-                                    {locked ? `${st} (Verify first)` : st}
-                                  </option>
-                                );
-                              })}
-                            </select>
-                          </td>
-                          <td className="py-3 px-4 text-right" onClick={(e) => e.stopPropagation()}>
-                            <div className="inline-flex flex-col items-end gap-1.5">
-                              {order.status !== 'Cancelled' &&
-                                (order.paymentStatus !== 'Paid' || order.status !== 'Delivered') && (
-                                  <button
-                                    type="button"
-                                    onClick={() => void verifyAndConfirmOrder(order)}
-                                    className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold hover:bg-emerald-700 transition-colors cursor-pointer whitespace-nowrap"
-                                  >
-                                    Verify &amp; Confirm
-                                  </button>
-                                )}
-                              {isPendingOrder(order) && (
-                                <div className="inline-flex items-center gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => void verifyBankTransferOrder(order)}
-                                    className="px-2.5 py-1 rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-800 text-[11px] font-semibold hover:bg-emerald-100 transition-colors cursor-pointer whitespace-nowrap"
-                                  >
-                                    Verify Payment
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setInspectOrder(order);
-                                      setRejectingOrderId(order.id);
-                                      setRejectionReasonInput('');
-                                    }}
-                                    className="px-2 py-1 rounded-lg border border-rose-300 bg-rose-50 text-rose-700 text-[11px] font-semibold hover:bg-rose-100 cursor-pointer whitespace-nowrap"
-                                  >
-                                    Reject
-                                  </button>
-                                </div>
-                              )}
-                              <div className="inline-flex items-center gap-1.5">
-                                {order.receiptImage && (
-                                  <a
-                                    href={order.receiptImage}
-                                    download={getReceiptDownloadFilename(
-                                      order.orderNumber,
-                                      order.receiptImage
-                                    )}
-                                    title="Download Receipt"
-                                    className="px-2.5 py-1.5 rounded-lg border border-[#D4AF37]/50 bg-[#FFF1F2] text-[#0A0A0A] text-[11px] font-semibold hover:bg-[#D4AF37] inline-flex items-center gap-1 whitespace-nowrap"
-                                  >
-                                    <Download className="w-3 h-3 text-[#9A7210]" />
-                                    <span>Receipt</span>
-                                  </a>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => setInspectOrder(order)}
-                                  className="px-3 py-1.5 rounded-lg bg-rose-50 text-pink-600 text-xs font-semibold hover:bg-pink-100 cursor-pointer"
-                                >
-                                  View
-                                </button>
-                              </div>
-                            </div>
-                          </td>
-                        </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </>
+                );
+              })}
+            </div>
           )}
         </div>
         );
@@ -4659,8 +4547,6 @@ export const AdminDashboardView: React.FC = () => {
                 type="button"
                 onClick={() => {
                   setInspectOrder(null);
-                  setRejectingOrderId(null);
-                  setRejectionReasonInput('');
                 }}
                 aria-label="Close order details"
                 className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-zinc-500 hover:bg-zinc-100 cursor-pointer"
@@ -4790,67 +4676,24 @@ export const AdminDashboardView: React.FC = () => {
               )}
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="flex items-center justify-between gap-3 rounded-2xl bg-rose-50/60 border border-pink-100 px-4 py-3">
               <div>
-                <label className="block text-[11px] font-semibold text-zinc-600 mb-1">
-                  Delivery Status{' '}
-                  {!isPaidOrder(liveInspectOrder) && liveInspectOrder.paymentMethod !== 'Paystack' && (
-                    <span className="text-amber-700">(Verify payment or use Verify &amp; Confirm)</span>
-                  )}
-                </label>
-                <select
-                  value={liveInspectOrder.status}
-                  onChange={(e) =>
-                    void updateOrderStatus(liveInspectOrder.id, e.target.value as OrderStatus)
-                  }
-                  className="w-full min-h-[44px] px-3 rounded-xl border border-pink-200 text-xs font-semibold bg-white text-pink-700"
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+                  Current Status
+                </p>
+                <span
+                  className={`mt-1 inline-flex px-3 py-1 rounded-full text-xs font-bold border ${orderStatusBadgeClass(
+                    normalizeOrderStatus(liveInspectOrder.status)
+                  )}`}
                 >
-                  {(
-                    [
-                      'Ordered',
-                      'Processing',
-                      'Shipped',
-                      'Out for Delivery',
-                      'Ready for Pickup',
-                      'Picked Up',
-                      'Delivered',
-                      'Cancelled',
-                    ] as OrderStatus[]
-                  ).map((st) => {
-                    const locked =
-                      !isPaidOrder(liveInspectOrder) &&
-                      liveInspectOrder.paymentMethod !== 'Paystack' &&
-                      st !== 'Ordered' &&
-                      st !== 'Cancelled';
-                    return (
-                      <option key={st} value={st} disabled={locked}>
-                        {locked ? `${st} (Verify payment first)` : st}
-                      </option>
-                    );
-                  })}
-                </select>
+                  {normalizeOrderStatus(liveInspectOrder.status)}
+                </span>
               </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-zinc-600 mb-1">
-                  Payment Status
-                </label>
-                <select
-                  value={liveInspectOrder.paymentStatus}
-                  onChange={(e) =>
-                    void updateOrderStatus(
-                      liveInspectOrder.id,
-                      liveInspectOrder.status,
-                      e.target.value as PaymentStatus
-                    )
-                  }
-                  className="w-full min-h-[44px] px-3 rounded-xl border border-pink-200 text-xs font-medium bg-white"
-                >
-                  <option value="Awaiting Verification">Awaiting Verification</option>
-                  <option value="Paid - Bank Transfer">Paid - Bank Transfer</option>
-                  <option value="Payment Rejected">Payment Rejected</option>
-                  <option value="Paid">Paid</option>
-                </select>
-              </div>
+              {liveInspectOrder.paidAt && (
+                <p className="text-[11px] text-emerald-700 font-semibold text-right">
+                  Paid {formatDateTime(liveInspectOrder.paidAt)}
+                </p>
+              )}
             </div>
 
             <div className="space-y-2.5 max-h-56 overflow-y-auto">
@@ -4894,139 +4737,35 @@ export const AdminDashboardView: React.FC = () => {
                 </div>
               )}
               <div className="flex justify-between font-bold text-sm pt-1">
-                <span>Total Paid</span>
+                <span>Total</span>
                 <span className="text-[#9A7210]">{formatNaira(liveInspectOrder.total)}</span>
               </div>
             </div>
 
-            {/* Verify / Reject Bank Transfer Controls (ONLY Admin; Verify hidden once paid) */}
-            {rejectingOrderId === liveInspectOrder.id ? (
-              <div className="rounded-2xl border border-rose-300 bg-rose-50 p-3.5 space-y-2.5">
-                <label className="block text-xs font-semibold text-rose-900">
-                  Reason for rejecting payment receipt
-                </label>
-                <input
-                  type="text"
-                  value={rejectionReasonInput}
-                  onChange={(e) => setRejectionReasonInput(e.target.value)}
-                  placeholder="e.g. Transfer not received yet or wrong amount"
-                  className="w-full h-11 px-3 rounded-xl border border-rose-200 bg-white text-xs text-zinc-900 focus:outline-none focus:border-rose-500"
-                />
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRejectingOrderId(null);
-                      setRejectionReasonInput('');
-                    }}
-                    className="min-h-[42px] rounded-xl border border-zinc-300 bg-white text-xs font-semibold text-zinc-700 cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleConfirmRejectReceipt(liveInspectOrder)}
-                    className="min-h-[42px] rounded-xl bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700 cursor-pointer"
-                  >
-                    Confirm Rejection
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="flex flex-col gap-2">
-                {liveInspectOrder.status !== 'Cancelled' &&
-                  (liveInspectOrder.paymentStatus !== 'Paid' ||
-                    liveInspectOrder.status !== 'Delivered') && (
-                    <button
-                      type="button"
-                      onClick={() => void verifyAndConfirmOrder(liveInspectOrder)}
-                      className="w-full min-h-[48px] px-3 rounded-xl bg-emerald-600 text-white text-xs sm:text-sm font-bold hover:bg-emerald-700 transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <CheckCircle2 className="w-4 h-4 shrink-0" />
-                      <span>Verify &amp; Confirm (Paid + Delivered)</span>
-                    </button>
-                  )}
-                {isPendingOrder(liveInspectOrder) ? (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => void verifyBankTransferOrder(liveInspectOrder)}
-                      className="w-full min-h-[46px] px-3 rounded-xl border border-emerald-300 bg-emerald-50 text-emerald-800 text-xs sm:text-sm font-bold hover:bg-emerald-100 transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <CheckCircle2 className="w-4 h-4 shrink-0" />
-                      <span>Verify Payment - Start Processing</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setRejectingOrderId(liveInspectOrder.id);
-                        setRejectionReasonInput('');
-                      }}
-                      className="w-full min-h-[46px] px-3 rounded-xl border border-rose-300 bg-rose-50 text-rose-700 text-xs sm:text-sm font-bold hover:bg-rose-100 cursor-pointer"
-                    >
-                      Reject Receipt
-                    </button>
-                  </div>
-                ) : isPaidOrder(liveInspectOrder) ? (
-                  <div className="space-y-2">
-                    <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-xs font-semibold text-emerald-800 flex items-center gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                      <span>
-                        Payment Verified ({liveInspectOrder.paymentStatus}) ·{' '}
-                        {formatDateTime(liveInspectOrder.paidAt || liveInspectOrder.updatedAt)}
-                      </span>
-                    </div>
-                    {liveInspectOrder.status === 'Processing' && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const nextStatus: OrderStatus =
-                            liveInspectOrder.deliveryMethod === 'Pick up in store' ||
-                            liveInspectOrder.deliveryMethod === 'Pickup'
-                              ? 'Ready for Pickup'
-                              : 'Shipped';
-                          void updateOrderStatus(liveInspectOrder.id, nextStatus);
-                        }}
-                        className="w-full min-h-[46px] rounded-xl bg-[#EC4899] text-white text-xs sm:text-sm font-bold hover:bg-[#D4AF37] hover:text-[#0A0A0A] transition-colors cursor-pointer"
-                      >
-                        {liveInspectOrder.deliveryMethod === 'Pick up in store' ||
-                        liveInspectOrder.deliveryMethod === 'Pickup'
-                          ? 'Mark as Ready for Pickup'
-                          : 'Mark as Shipped'}
-                      </button>
-                    )}
-                  </div>
-                ) : (
-                  <div className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-xs font-semibold text-rose-700 flex items-center gap-2">
-                    <Lock className="w-4 h-4 shrink-0" />
-                    <span>Payment Rejected — Processing remains locked.</span>
-                  </div>
-                )}
+            <div className="flex flex-col gap-2">
+              {renderAdminOrderNextActions(liveInspectOrder)}
 
-                <button
-                  type="button"
-                  onClick={() =>
-                    void sendOrderConfirmationEmail(liveInspectOrder, { copyAndOpenMail: true })
-                  }
-                  className="w-full min-h-[44px] rounded-xl border border-pink-200 bg-rose-50/70 text-[#0A0A0A] text-xs font-semibold hover:bg-rose-100 inline-flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <Mail className="w-4 h-4 text-[#EC4899]" />
-                  <span>Resend Order Email</span>
-                </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void sendOrderConfirmationEmail(liveInspectOrder, { copyAndOpenMail: true })
+                }
+                className="w-full min-h-[44px] rounded-xl border border-pink-200 bg-rose-50/70 text-[#0A0A0A] text-xs font-semibold hover:bg-rose-100 inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Mail className="w-4 h-4 text-[#EC4899]" />
+                <span>Resend Order Email</span>
+              </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setInspectOrder(null);
-                    setRejectingOrderId(null);
-                    setRejectionReasonInput('');
-                  }}
-                  className="w-full min-h-[46px] rounded-xl bg-[#0A0A0A] text-white text-sm font-semibold cursor-pointer"
-                >
-                  Close
-                </button>
-              </div>
-            )}
+              <button
+                type="button"
+                onClick={() => {
+                  setInspectOrder(null);
+                }}
+                className="w-full min-h-[46px] rounded-xl bg-[#0A0A0A] text-white text-sm font-semibold cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -24,7 +24,7 @@ import {
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { compressReceiptImage } from '../lib/media';
-import { BRAND_LOGO_URL, DeliveryMethod, NIGERIAN_STATES } from '../types';
+import { BRAND_LOGO_URL, DeliveryMethod, NIGERIAN_STATES, normalizeOrderStatus } from '../types';
 import { formatNaira } from '../utils/format';
 import { buildOrderConfirmationEmail } from '../utils/orderEmail';
 import { getVariantAvailableStock, hasColorVariants } from '../utils/variants';
@@ -347,8 +347,8 @@ export const CartCheckoutView: React.FC<{ mode: 'cart' | 'checkout' | 'order-suc
       );
     }
 
-    const isPaidVerified =
-      lastOrder.paymentStatus === 'Paid - Bank Transfer' || lastOrder.paymentStatus === 'Paid';
+    const currentStatus = normalizeOrderStatus(lastOrder.status);
+    const isPaidVerified = currentStatus !== 'Awaiting Verification' && currentStatus !== 'Cancelled';
     const isPickup =
       lastOrder.deliveryMethod === 'Pick up in store' || lastOrder.deliveryMethod === 'Pickup';
     const waPhone = settings.whatsappNumber.replace(/[^0-9]/g, '') || '2348026664757';
@@ -370,14 +370,14 @@ export const CartCheckoutView: React.FC<{ mode: 'cart' | 'checkout' | 'order-suc
             <CheckCircle2 className="w-9 h-9" />
           </div>
           <p className="mt-4 text-xs font-bold uppercase tracking-widest text-amber-700">
-            {isPaidVerified ? 'Payment Verified & Processing' : '1. Awaiting Verification'}
+            {isPaidVerified ? `Order ${currentStatus}` : 'Awaiting Verification'}
           </p>
           <h1 className="mt-1 font-display text-2xl sm:text-3xl font-semibold text-zinc-950">
             Thank you, {lastOrder.customerName}
           </h1>
           <p className="mt-2 text-sm font-medium text-zinc-700">
             {isPaidVerified
-              ? 'Your payment has been verified and your order is now processing.'
+              ? 'Your payment has been confirmed and your order is now processing.'
               : 'Your receipt is received. Admin is verifying your payment. Processing will start after Admin confirms.'}
           </p>
           <p className="mt-2 text-sm text-zinc-600">
@@ -387,7 +387,7 @@ export const CartCheckoutView: React.FC<{ mode: 'cart' | 'checkout' | 'order-suc
 
           <div className="mt-6 rounded-2xl bg-[#FFF1F2] border border-[#D4AF37]/30 p-5 text-left space-y-3 text-sm">
             <div className="flex justify-between gap-2">
-              <span className="text-zinc-500">Payment Status</span>
+              <span className="text-zinc-500">Order Status</span>
               <span
                 className={`px-2.5 py-0.5 rounded-full text-xs font-bold border ${
                   isPaidVerified
@@ -395,7 +395,7 @@ export const CartCheckoutView: React.FC<{ mode: 'cart' | 'checkout' | 'order-suc
                     : 'bg-amber-100 text-amber-800 border-amber-300'
                 }`}
               >
-                {lastOrder.paymentStatus}
+                {currentStatus}
               </span>
             </div>
             <div className="flex justify-between gap-2">

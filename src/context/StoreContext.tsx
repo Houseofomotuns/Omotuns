@@ -50,6 +50,7 @@ import {
   StoreSettings,
   UserProfile,
   normalizeCategoryList,
+  normalizeOrderStatus,
 } from '../types';
 import {
   DEFAULT_BANNER,
@@ -61,7 +62,7 @@ import {
   matchesOrderReferenceOrId,
   normalizeStorePickupAddress,
 } from '../data/seedData';
-import { dispatchOrderConfirmationEmail } from '../utils/orderEmail';
+import { dispatchOrderConfirmationEmail, sendOrderStatusEmail } from '../utils/orderEmail';
 import { getFullProductDescription } from '../utils/productCopy';
 import { sanitizeId } from '../utils/format';
 import {
@@ -192,6 +193,7 @@ interface StoreContextValue {
     orderNote?: string;
     receiptImage: string;
   }) => Promise<Order>;
+  confirmOrderPayment: (order: Order) => Promise<void>;
   verifyBankTransferOrder: (order: Order) => Promise<void>;
   verifyAndConfirmOrder: (order: Order) => Promise<void>;
   rejectBankTransferReceipt: (order: Order, reason: string) => Promise<void>;
@@ -288,26 +290,40 @@ function normalizeLegacyOrder(order: Order): Order {
       ? 'Lagos'
       : order.state;
 
-  if (isPaystackOrder(order) && order.paymentStatus !== 'Payment Rejected') {
+  const normalizedStatus = normalizeOrderStatus(order.status);
+  const statusImpliesPaid =
+    normalizedStatus === 'Paid' ||
+    normalizedStatus === 'Processing' ||
+    normalizedStatus === 'Shipped' ||
+    normalizedStatus === 'Ready for Pickup' ||
+    normalizedStatus === 'Delivered';
+
+  if ((isPaystackOrder(order) || statusImpliesPaid) && order.paymentStatus !== 'Payment Rejected') {
     const fallbackPaidAt =
       order.paidAt || (typeof order.createdAt === 'string' ? order.createdAt : undefined);
     return {
       ...order,
+      status: normalizedStatus,
       address: normalizedAddress,
       city: normalizedCity,
       state: normalizedState,
-      paymentStatus: 'Paid',
+      paymentStatus:
+        order.paymentStatus && order.paymentStatus !== 'Awaiting Verification'
+          ? order.paymentStatus
+          : 'Paid',
       ...(fallbackPaidAt ? { paidAt: fallbackPaidAt } : {}),
     };
   }
 
   if (
+    normalizedStatus !== order.status ||
     normalizedAddress !== order.address ||
     normalizedCity !== order.city ||
     normalizedState !== order.state
   ) {
     return {
       ...order,
+      status: normalizedStatus,
       address: normalizedAddress,
       city: normalizedCity,
       state: normalizedState,
@@ -1862,7 +1878,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         deliveryMethod: payload.deliveryMethod,
         paymentMethod: 'Bank Transfer',
         paymentStatus: 'Awaiting Verification',
-        status: 'Ordered',
+        status: 'Awaiting Verification',
         items: cleanItems,
         subtotal,
         deliveryFee,
@@ -3027,6 +3043,43 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [isAdmin, showToast]
   );
 
+  const persistSupabaseOrderStatusUpdate = useCallback(
+    async (
+      orderId: string,
+      status: OrderStatus,
+      paymentStatus: PaymentStatus,
+      stockState: 'deducted' | 'restored',
+      paidAt: string | undefined,
+      rejectionReason: string | undefined,
+      nowIso: string
+    ) => {
+      try {
+        const writeClient = getSupabaseWriteClient();
+        const extendedUpdate = {
+          status,
+          payment_status: paymentStatus,
+          stock_state: stockState,
+          ...(paidAt ? { paid_at: paidAt } : {}),
+          ...(rejectionReason !== undefined
+            ? { payment_rejection_reason: rejectionReason }
+            : {}),
+          updated_at: nowIso,
+        };
+        let { error } = await writeClient.from('orders').update(extendedUpdate).eq('id', orderId);
+        if (error && isColumnMissingError(error)) {
+          const retryRes = await writeClient.from('orders').update({ status }).eq('id', orderId);
+          error = retryRes.error;
+        }
+        if (error) {
+          console.warn('Supabase order status update warning:', error.message);
+        }
+      } catch {
+        // Local state already updated
+      }
+    },
+    []
+  );
+
   const updateOrderStatus = useCallback(
     async (
       orderId: string,
@@ -3035,33 +3088,31 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       rejectionReason?: string
     ) => {
       if (!isAdmin) return;
+      const normalizedNextStatus = normalizeOrderStatus(status);
       const target = orders.find((o) => o.id === orderId);
       const rawPaymentStatus = paymentStatus ?? target?.paymentStatus ?? 'Awaiting Verification';
       const targetIsPaystack = isPaystackOrder(target) || rawPaymentStatus === 'Paid - Paystack';
+      const statusImpliesPaid =
+        normalizedNextStatus === 'Paid' ||
+        normalizedNextStatus === 'Processing' ||
+        normalizedNextStatus === 'Shipped' ||
+        normalizedNextStatus === 'Ready for Pickup' ||
+        normalizedNextStatus === 'Delivered';
+
       const nextPaymentStatus: PaymentStatus =
-        targetIsPaystack && rawPaymentStatus !== 'Payment Rejected' ? 'Paid' : rawPaymentStatus;
+        rawPaymentStatus === 'Payment Rejected'
+          ? 'Payment Rejected'
+          : targetIsPaystack || statusImpliesPaid
+          ? 'Paid'
+          : rawPaymentStatus;
+
+      const isCancellingOrRejecting =
+        normalizedNextStatus === 'Cancelled' || nextPaymentStatus === 'Payment Rejected';
       const isVerifiedPaid =
         nextPaymentStatus === 'Paid - Bank Transfer' ||
         nextPaymentStatus === 'Paid' ||
-        targetIsPaystack;
-      const lockedFulfillmentStatuses: OrderStatus[] = [
-        'Processing',
-        'Shipped',
-        'Out for Delivery',
-        'Ready for Pickup',
-        'Picked Up',
-        'Delivered',
-      ];
-      if (!isVerifiedPaid && lockedFulfillmentStatuses.includes(status)) {
-        showToast(
-          'Verify payment first before moving this order to Processing or Delivery.',
-          'error'
-        );
-        return;
-      }
-
-      const isCancellingOrRejecting =
-        status === 'Cancelled' || nextPaymentStatus === 'Payment Rejected';
+        targetIsPaystack ||
+        statusImpliesPaid;
       const prevStockState = target?.stockState ?? 'deducted';
       let nextStockState: 'deducted' | 'restored' = prevStockState;
 
@@ -3085,7 +3136,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const updatedOrder: Order | null = target
         ? {
             ...target,
-            status,
+            status: normalizedNextStatus,
             paymentStatus: nextPaymentStatus,
             stockState: nextStockState,
             ...(paidAt ? { paidAt } : {}),
@@ -3107,78 +3158,106 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
 
       const displayNumber = target?.orderNumber || orderId;
-      if (paymentStatus !== undefined && status === 'Delivered' && nextPaymentStatus === 'Paid') {
-        showToast(`Order ${displayNumber} verified as Paid & marked Delivered`, 'success');
-      } else if (paymentStatus !== undefined) {
-        showToast(
-          isCancellingOrRejecting && nextStockState === 'restored' && prevStockState !== 'restored'
-            ? `Order ${displayNumber} updated to ${nextPaymentStatus} · Color stock returned`
-            : `Order ${displayNumber} payment updated to ${nextPaymentStatus}`,
-          'success'
-        );
-      } else {
-        showToast(
-          status === 'Cancelled' && nextStockState === 'restored' && prevStockState !== 'restored'
-            ? `Order ${displayNumber} cancelled · Color stock returned`
-            : `Order ${displayNumber} status updated to ${status}`,
-          'success'
-        );
-      }
+      showToast(`Order ${displayNumber} updated to ${normalizedNextStatus}`, 'success');
 
-      try {
-        const writeClient = getSupabaseWriteClient();
-        const extendedUpdate = {
-          status,
-          payment_status: nextPaymentStatus,
-          stock_state: nextStockState,
-          ...(paidAt ? { paid_at: paidAt } : {}),
-          ...(nextRejectionReason !== undefined
-            ? { payment_rejection_reason: nextRejectionReason }
-            : {}),
-          updated_at: nowIso,
-        };
-        let { error } = await writeClient.from('orders').update(extendedUpdate).eq('id', orderId);
-        if (error && isColumnMissingError(error)) {
-          const retryRes = await writeClient.from('orders').update({ status }).eq('id', orderId);
-          error = retryRes.error;
-        }
-        if (error) {
-          console.warn('Supabase order status update warning:', error.message);
-        }
-      } catch {
-        // Local state already updated
+      await persistSupabaseOrderStatusUpdate(
+        orderId,
+        normalizedNextStatus,
+        nextPaymentStatus,
+        nextStockState,
+        paidAt,
+        nextRejectionReason,
+        nowIso
+      );
+
+      if (!target || normalizeOrderStatus(target.status) !== normalizedNextStatus) {
+        void sendOrderStatusEmail(orderId, normalizedNextStatus);
       }
     },
-    [isAdmin, orders, applyOrderStockChange, persistLocalOrderBackup, showToast]
+    [
+      isAdmin,
+      orders,
+      applyOrderStockChange,
+      persistLocalOrderBackup,
+      persistSupabaseOrderStatusUpdate,
+      showToast,
+    ]
+  );
+
+  // Automatic 2-step Confirm Payment: Paid -> immediately Processing in same click, calling send-order-status-email for both
+  const confirmOrderPayment = useCallback(
+    async (order: Order) => {
+      if (!isAdmin) return;
+      const nowIso = new Date().toISOString();
+      const paidAt = order.paidAt || nowIso;
+      const prevStockState = order.stockState ?? 'deducted';
+      let nextStockState: 'deducted' | 'restored' = prevStockState;
+
+      if (prevStockState === 'restored') {
+        await applyOrderStockChange(order.items, 'deduct');
+        nextStockState = 'deducted';
+      }
+
+      // Step 1: Update Supabase orders.status -> 'Paid' & send 'Paid' status email
+      await persistSupabaseOrderStatusUpdate(
+        order.id,
+        'Paid',
+        'Paid',
+        nextStockState,
+        paidAt,
+        '',
+        nowIso
+      );
+      void sendOrderStatusEmail(order.id, 'Paid');
+
+      // Step 2: Immediately update Supabase orders.status -> 'Processing' & send 'Processing' status email
+      const processingIso = new Date().toISOString();
+      const updatedOrder: Order = {
+        ...order,
+        status: 'Processing',
+        paymentStatus: 'Paid',
+        stockState: nextStockState,
+        paidAt,
+        paymentRejectionReason: '',
+        updatedAt: processingIso,
+      };
+
+      setSupabaseOrders((prev) =>
+        prev.some((o) => o.id === order.id)
+          ? prev.map((o) => (o.id === order.id ? updatedOrder : o))
+          : prev
+      );
+      setLastOrder((prev) => (prev && prev.id === order.id ? updatedOrder : prev));
+      persistLocalOrderBackup(updatedOrder);
+
+      showToast(`Payment confirmed — Order ${order.orderNumber} is now Processing`, 'success');
+
+      await persistSupabaseOrderStatusUpdate(
+        order.id,
+        'Processing',
+        'Paid',
+        nextStockState,
+        paidAt,
+        '',
+        processingIso
+      );
+      void sendOrderStatusEmail(order.id, 'Processing');
+    },
+    [isAdmin, applyOrderStockChange, persistLocalOrderBackup, persistSupabaseOrderStatusUpdate, showToast]
   );
 
   const verifyBankTransferOrder = useCallback(
     async (order: Order) => {
-      if (!isAdmin) return;
-      const nextStatus: OrderStatus = order.status === 'Ordered' ? 'Processing' : order.status;
-      await updateOrderStatus(order.id, nextStatus, 'Paid - Bank Transfer', '');
-      void dispatchOrderConfirmationEmail({
-        ...order,
-        paymentStatus: 'Paid - Bank Transfer',
-        status: nextStatus,
-        paidAt: order.paidAt || new Date().toISOString(),
-      });
+      await confirmOrderPayment(order);
     },
-    [isAdmin, updateOrderStatus]
+    [confirmOrderPayment]
   );
 
   const verifyAndConfirmOrder = useCallback(
     async (order: Order) => {
-      if (!isAdmin) return;
-      await updateOrderStatus(order.id, 'Delivered', 'Paid', '');
-      void dispatchOrderConfirmationEmail({
-        ...order,
-        paymentStatus: 'Paid',
-        status: 'Delivered',
-        paidAt: order.paidAt || new Date().toISOString(),
-      });
+      await confirmOrderPayment(order);
     },
-    [isAdmin, updateOrderStatus]
+    [confirmOrderPayment]
   );
 
   const rejectBankTransferReceipt = useCallback(
@@ -3292,6 +3371,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     initialTrackingQuery,
     initialTrackingEmail,
     placeBankTransferOrder,
+    confirmOrderPayment,
     verifyBankTransferOrder,
     verifyAndConfirmOrder,
     rejectBankTransferReceipt,

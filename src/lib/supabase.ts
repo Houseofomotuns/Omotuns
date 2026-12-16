@@ -18,6 +18,7 @@ import {
   StoreSettings,
   normalizeCategoryList,
   normalizeCategoryName,
+  normalizeOrderStatus,
 } from '../types';
 import { DEFAULT_SETTINGS, normalizeStorePickupAddress } from '../data/seedData';
 
@@ -252,11 +253,33 @@ export function mapSupabaseRowToOrder(row: SupabaseOrderRow, cached?: Order): Or
   const deliveryFee = Math.max(0, Number(row.delivery_fee ?? cached?.deliveryFee ?? 0) || 0);
   const waybillFee = Math.max(0, Number(row.waybill_fee ?? cached?.waybillFee ?? 0) || 0);
 
+  const rawCustomerName = String(row.customer_name || cached?.customerName || 'Customer').trim();
+  const embeddedOrderRefMatch = rawCustomerName.match(/\((HOO-[A-Z0-9-]+)\)\s*$/i);
+  const extractedOrderNumber = embeddedOrderRefMatch?.[1]?.toUpperCase() || '';
+  const cleanCustomerName = embeddedOrderRefMatch
+    ? rawCustomerName.replace(/\s*\(HOO-[A-Z0-9-]+\)\s*$/i, '').trim() || rawCustomerName
+    : rawCustomerName;
+  const resolvedStatus = normalizeOrderStatus(row.status || cached?.status);
+  const statusImpliesPaid =
+    resolvedStatus === 'Paid' ||
+    resolvedStatus === 'Processing' ||
+    resolvedStatus === 'Shipped' ||
+    resolvedStatus === 'Ready for Pickup' ||
+    resolvedStatus === 'Delivered';
+  const resolvedPaymentStatus = (
+    statusImpliesPaid
+      ? row.payment_status &&
+        row.payment_status !== 'Awaiting Verification'
+        ? row.payment_status
+        : 'Paid'
+      : row.payment_status || cached?.paymentStatus || 'Awaiting Verification'
+  ) as PaymentStatus;
+
   return {
     id,
-    orderNumber: String(row.order_number || cached?.orderNumber || id),
+    orderNumber: String(row.order_number || cached?.orderNumber || extractedOrderNumber || id),
     userId: String(row.user_id || cached?.userId || 'guest'),
-    customerName: String(row.customer_name || cached?.customerName || 'Customer'),
+    customerName: cleanCustomerName,
     customerEmail: String(row.customer_email || cached?.customerEmail || ''),
     customerPhone: String(row.customer_phone || row.phone || cached?.customerPhone || ''),
     address: String(row.customer_address || row.address || cached?.address || ''),
@@ -264,9 +287,9 @@ export function mapSupabaseRowToOrder(row: SupabaseOrderRow, cached?: Order): Or
     state: String(row.state || cached?.state || 'Lagos'),
     deliveryMethod: ((row.delivery_method || cached?.deliveryMethod || 'Door Delivery') as DeliveryMethod),
     paymentMethod: ((row.payment_method || cached?.paymentMethod || 'Bank Transfer') as PaymentMethod),
-    paymentStatus: ((row.payment_status || cached?.paymentStatus || 'Awaiting Verification') as PaymentStatus),
+    paymentStatus: resolvedPaymentStatus,
     paidAt: row.paid_at || cached?.paidAt,
-    status: ((row.status || cached?.status || 'Ordered') as OrderStatus),
+    status: resolvedStatus,
     items,
     subtotal,
     deliveryFee,

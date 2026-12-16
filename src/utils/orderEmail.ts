@@ -118,6 +118,30 @@ export async function sendOrderNotificationEmails(
   return { customerSent: false, adminSent: false };
 }
 
+export async function sendOrderStatusEmail(
+  orderId: string,
+  newStatus: string
+): Promise<boolean> {
+  const cleanId = String(orderId || '').trim();
+  const cleanStatus = String(newStatus || '').trim();
+  if (!cleanId || !cleanStatus) return false;
+
+  try {
+    const { data, error } = await supabase.functions.invoke('send-order-status-email', {
+      body: { order_id: cleanId, new_status: cleanStatus },
+    });
+    if (error) {
+      console.log('send-order-status-email error:', error);
+      return false;
+    }
+    const resData = (data || {}) as { ok?: boolean };
+    return Boolean(resData.ok ?? true);
+  } catch (err) {
+    console.log('send-order-status-email error:', err);
+    return false;
+  }
+}
+
 export async function dispatchOrderConfirmationEmail(
   order: Order
 ): Promise<{

@@ -138,10 +138,11 @@ export function isDeletedStuckOrder(
 export const RECOVERED_ORDERS: Order[] = [];
 
 export function matchesOrderReferenceOrId(order: Order, rawQuery: string): boolean {
-  const clean = rawQuery.trim().replace(/^#/, '').toLowerCase();
+  const clean = rawQuery.trim().replace(/^#+/, '').toLowerCase();
   if (!clean) return false;
   if (order.orderNumber.toLowerCase() === clean) return true;
   if (order.id.toLowerCase() === clean) return true;
+  if (order.customerName.toLowerCase().includes(clean)) return true;
   return false;
 }
 
