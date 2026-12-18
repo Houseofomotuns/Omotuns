@@ -339,6 +339,12 @@ function parseLocationState(
   const params = new URLSearchParams(search);
   const trackCode = (params.get('track') || params.get('order') || '').trim();
   const trackEmail = (params.get('email') || '').trim();
+  const cleanPath = pathname.replace(/\/+$/, '') || '/';
+  const lower = cleanPath.toLowerCase();
+
+  if (lower === '/track-order') {
+    return { route: 'track-order', trackCode, trackEmail };
+  }
   if (trackCode) {
     return { route: 'tracking', trackCode, trackEmail };
   }
@@ -348,15 +354,12 @@ function parseLocationState(
     return { route: 'product', productId: productParam, trackCode, trackEmail };
   }
 
-  const cleanPath = pathname.replace(/\/+$/, '') || '/';
-  const lower = cleanPath.toLowerCase();
-
   if (lower === '/shop') return { route: 'shop', trackCode, trackEmail };
   if (lower === '/cart') return { route: 'cart', trackCode, trackEmail };
   if (lower === '/checkout') return { route: 'checkout', trackCode, trackEmail };
   if (lower === '/order-success') return { route: 'order-success', trackCode, trackEmail };
   if (lower === '/account') return { route: 'account', trackCode, trackEmail };
-  if (lower === '/tracking' || lower === '/track-order') {
+  if (lower === '/tracking') {
     return { route: 'tracking', trackCode, trackEmail };
   }
   if (lower === '/wishlist') return { route: 'wishlist', trackCode, trackEmail };
@@ -418,6 +421,8 @@ function buildRoutePath(
       return '/account';
     case 'tracking':
       return '/tracking';
+    case 'track-order':
+      return '/track-order';
     case 'wishlist':
       return '/wishlist';
     case 'admin':
@@ -477,6 +482,10 @@ const ROUTE_META: Record<AppRoute, { title: string; description: string }> = {
   tracking: {
     title: 'Track Your Order | House of Omotuns',
     description: 'Check real-time order verification, dispatch, and delivery status at House of Omotuns.',
+  },
+  'track-order': {
+    title: 'Track Your Order | House of Omotuns',
+    description: 'Enter your order code to check real-time order status and view items at House of Omotuns.',
   },
   wishlist: {
     title: 'Saved Wishlist | House of Omotuns',

@@ -160,12 +160,12 @@ export const Footer: React.FC = () => {
               </li>
               <li>
                 <a
-                  href="/tracking"
-                  onClick={(e) => handleLink(e, 'tracking')}
+                  href="/track-order"
+                  onClick={(e) => handleLink(e, 'track-order')}
                   className="hover:text-[#EC4899] transition-colors inline-flex items-center gap-1.5"
                 >
                   <Truck className="w-3.5 h-3.5 text-[#D4AF37]" />
-                  Track My Order
+                  Track Order
                 </a>
               </li>
             </ul>

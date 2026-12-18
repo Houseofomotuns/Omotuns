@@ -13,6 +13,7 @@ import { OmotunsAssistant } from './components/OmotunsAssistant';
 import { Footer } from './components/Footer';
 import { AdSlot } from './components/AdSlot';
 import { BlogView } from './components/BlogView';
+import { TrackOrderView } from './components/TrackOrderView';
 import {
   AboutPage,
   ContactPage,
@@ -67,6 +68,7 @@ const StorefrontShell: React.FC = () => {
         {route === 'order-success' && <CartCheckoutView mode="order-success" />}
         {route === 'account' && <AccountView initialTab="orders" />}
         {route === 'tracking' && <AccountView initialTab="tracking" />}
+        {route === 'track-order' && <TrackOrderView />}
         {route === 'wishlist' && <AccountView initialTab="wishlist" />}
         {route === 'admin' && <AdminDashboardView />}
         {route === 'about' && <AboutPage />}

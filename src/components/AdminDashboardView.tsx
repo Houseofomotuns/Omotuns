@@ -1997,14 +1997,14 @@ export const AdminDashboardView: React.FC = () => {
           if (!matchesFilter(o)) return false;
           if (!searchTerm) return true;
           return (
-            o.orderNumber.toLowerCase().includes(searchTerm) ||
-            o.id.toLowerCase().includes(searchTerm) ||
-            o.customerName.toLowerCase().includes(searchTerm) ||
-            o.customerEmail.toLowerCase().includes(searchTerm) ||
-            o.customerPhone.toLowerCase().includes(searchTerm) ||
+            (o.orderNumber || '').toLowerCase().includes(searchTerm) ||
+            (o.id || '').toLowerCase().includes(searchTerm) ||
+            (o.customerName || '').toLowerCase().includes(searchTerm) ||
+            (o.customerEmail || '').toLowerCase().includes(searchTerm) ||
+            (o.customerPhone || '').toLowerCase().includes(searchTerm) ||
             (o.recipientName || '').toLowerCase().includes(searchTerm) ||
             (o.orderNote || '').toLowerCase().includes(searchTerm) ||
-            o.items.some((it) => it.name.toLowerCase().includes(searchTerm))
+            o.items.some((it) => (it.name || '').toLowerCase().includes(searchTerm))
           );
         });
 
@@ -2033,8 +2033,8 @@ export const AdminDashboardView: React.FC = () => {
               autoComplete="off"
               value={orderSearch}
               onChange={(e) => setOrderSearch(e.target.value)}
-              placeholder="Search orders by Order ID (HOO-xxxx), Customer Name, Email, or Phone..."
-              aria-label="Search orders"
+              placeholder="Search order code e.g. GV-24C5E1"
+              aria-label="Search order code or customer name"
               className="w-full h-11 pl-10 pr-10 rounded-xl border border-pink-200 bg-white text-sm text-[#0A0A0A] focus:outline-none focus:border-[#EC4899]"
             />
             {orderSearch.trim() !== '' && (
@@ -2114,7 +2114,16 @@ export const AdminDashboardView: React.FC = () => {
                 return (
                   <div
                     key={order.id}
-                    className="bg-white rounded-2xl border border-pink-100 hover:border-[#D4AF37] p-4 sm:p-5 flex flex-col justify-between gap-3.5 transition-colors shadow-sm"
+                    onClick={() => setInspectOrder(order)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setInspectOrder(order);
+                      }
+                    }}
+                    className="bg-white rounded-2xl border border-pink-100 hover:border-[#D4AF37] p-4 sm:p-5 flex flex-col justify-between gap-3.5 transition-colors shadow-sm cursor-pointer"
                   >
                     <div className="space-y-3">
                       <div className="flex items-start justify-between gap-2">
@@ -2162,7 +2171,8 @@ export const AdminDashboardView: React.FC = () => {
                         {order.receiptImage && (
                           <button
                             type="button"
-                            onClick={() => {
+                            onClick={(e) => {
+                              e.stopPropagation();
                               if (order.receiptImage) {
                                 openReceiptFullscreen(order.receiptImage, order.orderNumber);
                               }
@@ -2184,25 +2194,44 @@ export const AdminDashboardView: React.FC = () => {
                       </div>
 
                       {order.items.length > 0 && (
-                        <div className="text-[11px] text-zinc-600 space-y-0.5">
-                          {order.items.slice(0, 3).map((it, idx) => (
-                            <p key={idx} className="truncate">
-                              {it.quantity}× {it.name}
-                              {it.size ? ` (${it.size}` : ''}
-                              {it.color ? `${it.size ? ' / ' : ' ('}${it.color}` : ''}
-                              {it.size || it.color ? ')' : ''}
-                            </p>
-                          ))}
-                          {order.items.length > 3 && (
-                            <p className="text-zinc-400">
-                              +{order.items.length - 3} more item(s)
-                            </p>
-                          )}
+                        <div className="rounded-xl bg-zinc-50/80 border border-pink-100/70 p-2.5 space-y-1.5">
+                          <p className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">
+                            Items to Pack ({itemCount})
+                          </p>
+                          <div className="space-y-1 text-[11px] text-zinc-700">
+                            {order.items.map((it, idx) => (
+                              <div key={idx} className="flex items-start justify-between gap-2">
+                                <p className="font-medium text-zinc-900 break-words">
+                                  <span className="font-bold text-[#0A0A0A]">{it.quantity}×</span>{' '}
+                                  {it.name}
+                                  {(it.size || it.color) && (
+                                    <span className="text-zinc-500">
+                                      {' '}
+                                      (
+                                      {[
+                                        it.size ? `Size: ${it.size}` : '',
+                                        it.color ? `Variant: ${it.color}` : '',
+                                      ]
+                                        .filter(Boolean)
+                                        .join(' · ')}
+                                      )
+                                    </span>
+                                  )}
+                                </p>
+                                <span className="font-semibold text-[#9A7210] tabular-nums shrink-0">
+                                  {formatNaira(it.price * it.quantity)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
                         </div>
                       )}
                     </div>
 
-                    <div className="space-y-2 pt-2 border-t border-pink-100">
+                    <div
+                      className="space-y-2 pt-2 border-t border-pink-100"
+                      onClick={(e) => e.stopPropagation()}
+                    >
                       {renderAdminOrderNextActions(order)}
 
                       <div className="flex items-center justify-between gap-2">
@@ -4696,29 +4725,63 @@ export const AdminDashboardView: React.FC = () => {
               )}
             </div>
 
-            <div className="space-y-2.5 max-h-56 overflow-y-auto">
-              {liveInspectOrder.items.map((item, idx) => (
-                <div key={idx} className="flex items-center gap-3 text-xs">
-                  <img
-                    src={item.image || BRAND_LOGO_URL}
-                    alt={item.name}
-                    referrerPolicy="no-referrer"
-                    onError={(e) => {
-                      e.currentTarget.src = BRAND_LOGO_URL;
-                    }}
-                    className="w-10 h-10 rounded-lg object-cover bg-rose-50 shrink-0"
-                  />
-                  <div className="flex-1 min-w-0">
-                    <p className="font-semibold text-zinc-900 truncate">{item.name}</p>
-                    <p className="text-zinc-500">
-                      Size: {item.size} · <strong className="text-zinc-800">Color: {item.color}</strong> · Qty: {item.quantity}
-                    </p>
-                  </div>
-                  <span className="font-semibold text-[#9A7210] tabular-nums shrink-0">
-                    {formatNaira(item.price * item.quantity)}
-                  </span>
+            <div className="rounded-2xl border border-[#D4AF37]/40 bg-white p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2 border-b border-pink-100 pb-2">
+                <p className="text-xs font-bold uppercase tracking-wider text-[#0A0A0A]">
+                  Products to Pack (
+                  {liveInspectOrder.items.reduce((sum, it) => sum + Math.max(1, it.quantity), 0)}{' '}
+                  total qty · {liveInspectOrder.items.length}{' '}
+                  {liveInspectOrder.items.length === 1 ? 'item' : 'items'})
+                </p>
+              </div>
+              {liveInspectOrder.items.length === 0 ? (
+                <p className="text-xs text-zinc-500">No items found for this order.</p>
+              ) : (
+                <div className="space-y-2.5">
+                  {liveInspectOrder.items.map((item, idx) => (
+                    <div
+                      key={idx}
+                      className="flex items-start gap-3 rounded-xl border border-pink-100 bg-rose-50/30 p-3 text-xs"
+                    >
+                      <img
+                        src={item.image || BRAND_LOGO_URL}
+                        alt={item.name}
+                        referrerPolicy="no-referrer"
+                        onError={(e) => {
+                          e.currentTarget.src = BRAND_LOGO_URL;
+                        }}
+                        className="w-12 h-12 rounded-lg object-cover bg-rose-50 shrink-0 border border-pink-100"
+                      />
+                      <div className="flex-1 min-w-0 space-y-1">
+                        <p className="font-bold text-sm text-[#0A0A0A] break-words">
+                          {idx + 1}. {item.name}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="px-2 py-0.5 rounded-lg bg-[#0A0A0A] text-[#D4AF37] font-bold">
+                            Qty: {item.quantity}
+                          </span>
+                          {item.size && (
+                            <span className="px-2 py-0.5 rounded-lg bg-white border border-pink-200 text-zinc-800 font-semibold">
+                              Size: {item.size}
+                            </span>
+                          )}
+                          {item.color && (
+                            <span className="px-2 py-0.5 rounded-lg bg-white border border-pink-200 text-zinc-800 font-semibold">
+                              Variant / Color: {item.color}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-zinc-500 tabular-nums">
+                          Unit: {formatNaira(item.price)} × {item.quantity}
+                        </p>
+                      </div>
+                      <span className="font-bold text-sm text-[#9A7210] tabular-nums shrink-0">
+                        {formatNaira(item.price * item.quantity)}
+                      </span>
+                    </div>
+                  ))}
                 </div>
-              ))}
+              )}
             </div>
 
             <div className="pt-3 border-t border-[#D4AF37]/30 space-y-1 text-xs tabular-nums">

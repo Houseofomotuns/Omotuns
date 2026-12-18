@@ -212,6 +212,17 @@ export const Header: React.FC = () => {
               >
                 Contact
               </a>
+              <a
+                href="/track-order"
+                onClick={(e) => goToNav(e, 'track-order')}
+                className={`whitespace-nowrap shrink-0 hover:text-[#EC4899] transition-colors ${
+                  route === 'track-order' || route === 'tracking'
+                    ? 'text-[#D4AF37] font-semibold'
+                    : ''
+                }`}
+              >
+                Track Order
+              </a>
               {isAdmin && (
                 <a
                   href="/admin"
@@ -325,9 +336,9 @@ export const Header: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => navigate('tracking')}
+              onClick={() => navigate('track-order')}
               className={`md:hidden relative min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
-                route === 'tracking'
+                route === 'track-order' || route === 'tracking'
                   ? 'bg-[#D4AF37]/20 text-[#D4AF37]'
                   : 'text-white hover:bg-white/10 hover:text-[#D4AF37]'
               }`}
@@ -548,10 +559,10 @@ export const Header: React.FC = () => {
                 <span>Contact</span>
               </a>
               <a
-                href="/tracking"
-                onClick={(e) => goToNav(e, 'tracking')}
+                href="/track-order"
+                onClick={(e) => goToNav(e, 'track-order')}
                 className={`px-3 py-2.5 rounded-xl border inline-flex items-center gap-2 font-medium ${
-                  route === 'tracking'
+                  route === 'track-order' || route === 'tracking'
                     ? 'border-[#D4AF37] bg-[#D4AF37]/15 text-[#D4AF37]'
                     : 'border-zinc-800 text-zinc-200'
                 }`}

@@ -373,6 +373,7 @@ export type AppRoute =
   | 'order-success'
   | 'account'
   | 'tracking'
+  | 'track-order'
   | 'wishlist'
   | 'admin'
   | 'about'
